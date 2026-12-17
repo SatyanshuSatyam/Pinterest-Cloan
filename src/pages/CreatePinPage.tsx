@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Upload, Link as LinkIcon, X, Image } from 'lucide-react';
+import { Upload, Link as LinkIcon, X } from 'lucide-react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 
@@ -91,9 +91,10 @@ const CreatePinPage: React.FC = () => {
 
       toast.success('Pin created successfully!');
       navigate(`/pin/${response.data.pin.id}`);
-    } catch (error: any) {
+    } catch (error) {
       console.error('Create pin error:', error);
-      toast.error(error.response?.data?.message || 'Failed to create pin');
+      const err = error as { response?: { data?: { message?: string } } };
+      toast.error(err.response?.data?.message || 'Failed to create pin');
     } finally {
       setLoading(false);
     }

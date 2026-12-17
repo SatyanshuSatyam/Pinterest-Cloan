@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { Heart, Bookmark, Share, ExternalLink, ArrowLeft, MoreHorizontal } from 'lucide-react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
 
 interface Pin {
   id: string;
@@ -35,11 +35,7 @@ const PinDetailsPage: React.FC = () => {
   const [likesCount, setLikesCount] = useState(0);
   const [savesCount, setSavesCount] = useState(0);
 
-  useEffect(() => {
-    fetchPin();
-  }, [id]);
-
-  const fetchPin = async () => {
+  const fetchPin = useCallback(async () => {
     try {
       const response = await axios.get(`/pins/${id}`);
       setPin(response.data);
@@ -52,7 +48,11 @@ const PinDetailsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, navigate]);
+
+  useEffect(() => {
+    fetchPin();
+  }, [id, fetchPin]);
 
   const handleLike = async () => {
     if (!user) {
@@ -66,7 +66,7 @@ const PinDetailsPage: React.FC = () => {
       
       setIsLiked(newLikedState);
       setLikesCount(prev => newLikedState ? prev + 1 : prev - 1);
-    } catch (error) {
+    } catch {
       toast.error('Failed to like pin');
     }
   };
@@ -85,7 +85,7 @@ const PinDetailsPage: React.FC = () => {
       setSavesCount(prev => newSavedState ? prev + 1 : prev - 1);
       
       toast.success(newSavedState ? 'Pin saved!' : 'Pin unsaved');
-    } catch (error) {
+    } catch {
       toast.error('Failed to save pin');
     }
   };
@@ -98,7 +98,7 @@ const PinDetailsPage: React.FC = () => {
           text: pin?.description,
           url: window.location.href,
         });
-      } catch (error) {
+      } catch {
         // User cancelled sharing
       }
     } else {

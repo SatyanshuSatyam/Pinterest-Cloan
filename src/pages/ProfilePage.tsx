@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { Settings, UserPlus, UserMinus } from 'lucide-react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
 import MasonryGrid from '../components/MasonryGrid';
 
 interface User {
@@ -48,17 +48,7 @@ const ProfilePage: React.FC = () => {
 
   const isOwnProfile = currentUser?.id === id;
 
-  useEffect(() => {
-    if (id) {
-      fetchUserProfile();
-      fetchUserPins();
-      if (isOwnProfile) {
-        fetchSavedPins();
-      }
-    }
-  }, [id, isOwnProfile]);
-
-  const fetchUserProfile = async () => {
+  const fetchUserProfile = useCallback(async () => {
     try {
       const response = await axios.get(`/users/${id}`);
       setProfileUser(response.data);
@@ -67,9 +57,9 @@ const ProfilePage: React.FC = () => {
       console.error('Error fetching user profile:', error);
       toast.error('User not found');
     }
-  };
+  }, [id]);
 
-  const fetchUserPins = async () => {
+  const fetchUserPins = useCallback(async () => {
     try {
       const response = await axios.get(`/users/${id}/pins`);
       setPins(response.data.pins);
@@ -78,9 +68,9 @@ const ProfilePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
 
-  const fetchSavedPins = async () => {
+  const fetchSavedPins = useCallback(async () => {
     if (!isOwnProfile) return;
     
     try {
@@ -89,7 +79,17 @@ const ProfilePage: React.FC = () => {
     } catch (error) {
       console.error('Error fetching saved pins:', error);
     }
-  };
+  }, [id, isOwnProfile]);
+
+  useEffect(() => {
+    if (id) {
+      fetchUserProfile();
+      fetchUserPins();
+      if (isOwnProfile) {
+        fetchSavedPins();
+      }
+    }
+  }, [id, isOwnProfile, fetchUserProfile, fetchUserPins, fetchSavedPins]);
 
   const handleFollow = async () => {
     if (!currentUser) {
@@ -105,7 +105,7 @@ const ProfilePage: React.FC = () => {
       setFollowersCount(prev => newFollowingState ? prev + 1 : prev - 1);
       
       toast.success(newFollowingState ? 'Following user!' : 'Unfollowed user');
-    } catch (error) {
+    } catch {
       toast.error('Failed to follow user');
     }
   };

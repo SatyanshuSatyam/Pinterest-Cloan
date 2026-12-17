@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import InfiniteScroll from 'react-infinite-scroll-component';
 import axios from 'axios';
@@ -30,7 +30,7 @@ const HomePage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const searchQuery = searchParams.get('search') || '';
 
-  const fetchPins = async (pageNum: number, reset: boolean = false) => {
+  const fetchPins = useCallback(async (pageNum: number, reset: boolean = false) => {
     try {
       const params = new URLSearchParams({
         page: pageNum.toString(),
@@ -58,7 +58,7 @@ const HomePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchQuery]);
 
   // Initial load and search changes
   useEffect(() => {
@@ -66,7 +66,7 @@ const HomePage: React.FC = () => {
     setPins([]);
     setPage(1);
     fetchPins(1, true);
-  }, [searchQuery]);
+  }, [searchQuery, fetchPins]);
 
   const loadMore = () => {
     if (!loading && hasMore) {

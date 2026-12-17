@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
 import toast from 'react-hot-toast';
 
 const LoginPage: React.FC = () => {
@@ -24,8 +24,9 @@ const LoginPage: React.FC = () => {
       await login(email, password);
       toast.success('Welcome back!');
       navigate(from, { replace: true });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error) {
+      const err = error as { message?: string };
+      toast.error(err?.message || 'Login failed');
     } finally {
       setLoading(false);
     }

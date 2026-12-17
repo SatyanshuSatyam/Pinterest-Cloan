@@ -1,45 +1,7 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { ReactNode, useState, useEffect } from 'react';
 import axios from 'axios';
 import Cookies from 'js-cookie';
-
-interface User {
-  id: string;
-  email: string;
-  username: string;
-  first_name: string;
-  last_name: string;
-  avatar_url: string;
-  bio?: string;
-}
-
-interface AuthContextType {
-  user: User | null;
-  login: (email: string, password: string) => Promise<void>;
-  signup: (userData: SignupData) => Promise<void>;
-  logout: () => void;
-  loading: boolean;
-}
-
-interface SignupData {
-  email: string;
-  password: string;
-  username: string;
-  firstName: string;
-  lastName: string;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
-export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
-};
-
-// Configure axios defaults
-axios.defaults.baseURL = 'http://localhost:5000/api';
+import { AuthContext, type User, type SignupData } from './auth';
 
 interface AuthProviderProps {
   children: ReactNode;
@@ -101,8 +63,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       Cookies.set('token', token, { expires: 7 });
       axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       setUser(user);
-    } catch (error: any) {
-      throw new Error(error.response?.data?.message || 'Login failed');
+    } catch (error) {
+      const err = error as { response?: { data?: { message?: string } } };
+      throw new Error(err.response?.data?.message || 'Login failed');
     }
   };
 
@@ -114,8 +77,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       Cookies.set('token', token, { expires: 7 });
       axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       setUser(user);
-    } catch (error: any) {
-      throw new Error(error.response?.data?.message || 'Signup failed');
+    } catch (error) {
+      const err = error as { response?: { data?: { message?: string } } };
+      throw new Error(err.response?.data?.message || 'Signup failed');
     }
   };
 

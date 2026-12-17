@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Heart, Bookmark, ExternalLink, MoreHorizontal } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 
@@ -57,7 +57,7 @@ const PinCard: React.FC<PinCardProps> = ({ pin, onPinUpdate }) => {
           likes_count: newLikedState ? likesCount + 1 : likesCount - 1 
         });
       }
-    } catch (error) {
+    } catch {
       toast.error('Failed to like pin');
     }
   };
@@ -85,7 +85,7 @@ const PinCard: React.FC<PinCardProps> = ({ pin, onPinUpdate }) => {
           saves_count: newSavedState ? savesCount + 1 : savesCount - 1 
         });
       }
-    } catch (error) {
+    } catch {
       toast.error('Failed to save pin');
     }
   };
