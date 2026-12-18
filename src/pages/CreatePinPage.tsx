@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Upload, Link as LinkIcon, X } from 'lucide-react';
-import axios from 'axios';
+import { Link as LinkIcon, Loader2, Upload, X } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { api, getErrorMessage } from '../lib/api';
+import { CATEGORIES } from '../lib/constants';
+import { useAuth } from '../context/AuthContext';
+import type { Board, BoardListResponse, Pin } from '../types';
+
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
 const CreatePinPage: React.FC = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
   const [formData, setFormData] = useState({
     title: '',
     description: '',
@@ -13,43 +20,57 @@ const CreatePinPage: React.FC = () => {
   });
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [boards, setBoards] = useState<Board[]>([]);
+  const [selectedBoardId, setSelectedBoardId] = useState('');
   const [loading, setLoading] = useState(false);
-  const navigate = useNavigate();
 
-  const categories = [
-    'general',
-    'art',
-    'food',
-    'travel',
-    'fashion',
-    'home',
-    'nature',
-    'photography',
-    'design',
-    'technology',
-  ];
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    api
+      .get<BoardListResponse>(`/boards/user/${user.id}`)
+      .then((response) => {
+        if (cancelled) return;
+        if (response.data.enabled !== false) setBoards(response.data.boards || []);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      // Validate file type
-      if (!file.type.startsWith('image/')) {
-        toast.error('Please select an image file');
-        return;
-      }
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
-      // Validate file size (5MB limit)
-      if (file.size > 5 * 1024 * 1024) {
-        toast.error('File size must be less than 5MB');
-        return;
-      }
-
-      setSelectedFile(file);
-      
-      // Create preview URL
-      const url = URL.createObjectURL(file);
-      setPreviewUrl(url);
+  const validateAndSetFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please select an image file');
+      return;
     }
+    if (file.size > MAX_FILE_SIZE) {
+      toast.error('File size must be less than 5MB');
+      return;
+    }
+
+    setSelectedFile(file);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) validateAndSetFile(file);
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) validateAndSetFile(file);
   };
 
   const handleRemoveFile = () => {
@@ -60,21 +81,28 @@ const CreatePinPage: React.FC = () => {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
+  const handleChange = (
+    event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
+  ) => {
+    setFormData((previous) => ({
+      ...previous,
+      [event.target.name]: event.target.value,
+    }));
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+
     if (!selectedFile) {
       toast.error('Please select an image');
       return;
     }
-
     if (!formData.title.trim()) {
       toast.error('Please enter a title');
       return;
     }
 
     setLoading(true);
-
     try {
       const submitData = new FormData();
       submitData.append('image', selectedFile);
@@ -83,50 +111,58 @@ const CreatePinPage: React.FC = () => {
       submitData.append('link', formData.link.trim());
       submitData.append('category', formData.category);
 
-      const response = await axios.post('/pins', submitData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
+      const response = await api.post<{ pin: Pin }>('/pins', submitData);
+      const createdPin = response.data.pin;
+
+      if (selectedBoardId) {
+        try {
+          await api.post(`/pins/${createdPin.id}/save`, { boardId: selectedBoardId });
+        } catch {
+          toast('Pin created, but it could not be saved to the selected board');
+        }
+      }
 
       toast.success('Pin created successfully!');
-      navigate(`/pin/${response.data.pin.id}`);
+      navigate(`/pin/${createdPin.id}`);
     } catch (error) {
-      console.error('Create pin error:', error);
-      const err = error as { response?: { data?: { message?: string } } };
-      toast.error(err.response?.data?.message || 'Failed to create pin');
+      toast.error(getErrorMessage(error, 'Failed to create Pin'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
-    setFormData(prev => ({
-      ...prev,
-      [e.target.name]: e.target.value
-    }));
-  };
-
   return (
     <div className="min-h-screen bg-gray-50 py-8">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="bg-white rounded-lg shadow-md overflow-hidden">
-          {/* Header */}
-          <div className="px-6 py-4 border-b border-gray-200">
+      <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+        <div className="overflow-hidden rounded-2xl bg-white shadow-md">
+          <div className="border-b border-gray-100 px-6 py-4">
             <h1 className="text-2xl font-bold text-gray-900">Create Pin</h1>
+            <p className="mt-1 text-sm text-gray-500">Share an idea with the Pixlery community.</p>
           </div>
 
           <form onSubmit={handleSubmit}>
             <div className="p-6">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                {/* Image Upload Section */}
+              <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
+                {/* Image upload */}
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-3">
-                    Upload Image *
+                  <label className="mb-3 block text-sm font-medium text-gray-700">
+                    Upload image *
                   </label>
-                  
+
                   {!previewUrl ? (
-                    <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-gray-400 transition-colors">
+                    <div
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={() => setIsDragging(false)}
+                      onDrop={handleDrop}
+                      className={`rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
+                        isDragging
+                          ? 'border-red-500 bg-red-50'
+                          : 'border-gray-300 hover:border-gray-400'
+                      }`}
+                    >
                       <input
                         type="file"
                         accept="image/*"
@@ -134,35 +170,33 @@ const CreatePinPage: React.FC = () => {
                         className="hidden"
                         id="image-upload"
                       />
-                      <label
-                        htmlFor="image-upload"
-                        className="cursor-pointer flex flex-col items-center"
-                      >
-                        <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mb-4">
-                          <Upload className="w-6 h-6 text-gray-400" />
+                      <label htmlFor="image-upload" className="flex cursor-pointer flex-col items-center">
+                        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-gray-100">
+                          <Upload className="h-6 w-6 text-gray-400" />
                         </div>
-                        <p className="text-lg font-medium text-gray-900 mb-2">
+                        <p className="mb-2 text-lg font-medium text-gray-900">
                           Choose a file or drag and drop
                         </p>
-                        <p className="text-sm text-gray-500 mb-4">
-                          We recommend using high-quality JPG, PNG, or GIF less than 5MB
+                        <p className="mb-4 text-sm text-gray-500">
+                          We recommend high-quality JPG, PNG, GIF or WebP less than 5MB
                         </p>
-                        <div className="bg-red-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-red-700 transition-colors">
-                          Select Image
-                        </div>
+                        <span className="rounded-full bg-red-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700">
+                          Select image
+                        </span>
                       </label>
                     </div>
                   ) : (
                     <div className="relative">
                       <img
                         src={previewUrl}
-                        alt="Preview"
-                        className="w-full h-64 object-cover rounded-lg"
+                        alt="Selected preview"
+                        className="h-72 w-full rounded-2xl bg-gray-100 object-contain"
                       />
                       <button
                         type="button"
                         onClick={handleRemoveFile}
-                        className="absolute top-2 right-2 p-1 bg-black bg-opacity-50 text-white rounded-full hover:bg-opacity-70 transition-opacity"
+                        className="absolute right-2 top-2 rounded-full bg-black/60 p-1.5 text-white hover:bg-black/80"
+                        aria-label="Remove selected image"
                       >
                         <X size={16} />
                       </button>
@@ -170,10 +204,10 @@ const CreatePinPage: React.FC = () => {
                   )}
                 </div>
 
-                {/* Form Fields */}
+                {/* Fields */}
                 <div className="space-y-6">
                   <div>
-                    <label htmlFor="title" className="block text-sm font-medium text-gray-700 mb-2">
+                    <label htmlFor="title" className="mb-2 block text-sm font-medium text-gray-700">
                       Title *
                     </label>
                     <input
@@ -183,17 +217,18 @@ const CreatePinPage: React.FC = () => {
                       required
                       value={formData.title}
                       onChange={handleChange}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-transparent focus:ring-2 focus:ring-red-500 outline-none"
                       placeholder="Add your title"
                       maxLength={100}
                     />
-                    <p className="text-xs text-gray-500 mt-1">
-                      {formData.title.length}/100 characters
-                    </p>
+                    <p className="mt-1 text-xs text-gray-500">{formData.title.length}/100 characters</p>
                   </div>
 
                   <div>
-                    <label htmlFor="description" className="block text-sm font-medium text-gray-700 mb-2">
+                    <label
+                      htmlFor="description"
+                      className="mb-2 block text-sm font-medium text-gray-700"
+                    >
                       Description
                     </label>
                     <textarea
@@ -202,19 +237,19 @@ const CreatePinPage: React.FC = () => {
                       rows={4}
                       value={formData.description}
                       onChange={handleChange}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent resize-none"
+                      className="w-full resize-none rounded-lg border border-gray-300 px-3 py-2 focus:border-transparent focus:ring-2 focus:ring-red-500 outline-none"
                       placeholder="Tell everyone what your Pin is about"
                       maxLength={500}
                     />
-                    <p className="text-xs text-gray-500 mt-1">
+                    <p className="mt-1 text-xs text-gray-500">
                       {formData.description.length}/500 characters
                     </p>
                   </div>
 
                   <div>
-                    <label htmlFor="link" className="block text-sm font-medium text-gray-700 mb-2">
-                      <LinkIcon size={16} className="inline mr-1" />
-                      Link
+                    <label htmlFor="link" className="mb-2 block text-sm font-medium text-gray-700">
+                      <LinkIcon size={15} className="mr-1 inline" />
+                      Destination link
                     </label>
                     <input
                       type="url"
@@ -222,13 +257,16 @@ const CreatePinPage: React.FC = () => {
                       name="link"
                       value={formData.link}
                       onChange={handleChange}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
-                      placeholder="Add a destination link"
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-transparent focus:ring-2 focus:ring-red-500 outline-none"
+                      placeholder="https://example.com"
                     />
                   </div>
 
                   <div>
-                    <label htmlFor="category" className="block text-sm font-medium text-gray-700 mb-2">
+                    <label
+                      htmlFor="category"
+                      className="mb-2 block text-sm font-medium text-gray-700"
+                    >
                       Category
                     </label>
                     <select
@@ -236,38 +274,61 @@ const CreatePinPage: React.FC = () => {
                       name="category"
                       value={formData.category}
                       onChange={handleChange}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 focus:border-transparent focus:ring-2 focus:ring-red-500 outline-none"
                     >
-                      {categories.map((category) => (
-                        <option key={category} value={category}>
-                          {category.charAt(0).toUpperCase() + category.slice(1)}
+                      {CATEGORIES.map((category) => (
+                        <option key={category.value} value={category.value}>
+                          {category.emoji} {category.label}
                         </option>
                       ))}
                     </select>
                   </div>
+
+                  {boards.length > 0 && (
+                    <div>
+                      <label
+                        htmlFor="board"
+                        className="mb-2 block text-sm font-medium text-gray-700"
+                      >
+                        Save to board
+                      </label>
+                      <select
+                        id="board"
+                        value={selectedBoardId}
+                        onChange={(event) => setSelectedBoardId(event.target.value)}
+                        className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 focus:border-transparent focus:ring-2 focus:ring-red-500 outline-none"
+                      >
+                        <option value="">No board (just create the Pin)</option>
+                        {boards.map((board) => (
+                          <option key={board.id} value={board.id}>
+                            {board.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
 
-            {/* Footer */}
-            <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex justify-end space-x-3">
+            <div className="flex justify-end gap-3 border-t border-gray-100 bg-gray-50 px-6 py-4">
               <button
                 type="button"
                 onClick={() => navigate(-1)}
-                className="px-4 py-2 text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+                className="rounded-full border border-gray-300 bg-white px-5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={loading || !selectedFile || !formData.title.trim()}
-                className="px-6 py-2 bg-red-600 text-white rounded-lg font-medium hover:bg-red-700 focus:ring-2 focus:ring-red-500 focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-2 rounded-full bg-red-600 px-6 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {loading ? (
-                  <div className="flex items-center">
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
                     Creating...
-                  </div>
+                  </>
                 ) : (
                   'Create Pin'
                 )}

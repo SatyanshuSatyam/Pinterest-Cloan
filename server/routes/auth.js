@@ -6,64 +6,122 @@ import { authenticateToken } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// Generate JWT token
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
+const PUBLIC_FIELDS = 'id, email, username, first_name, last_name, avatar_url, bio, created_at';
+
 const generateToken = (userId) => {
   return jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
 };
 
-// Register user
+const withoutPassword = (user) => {
+  const safeUser = { ...user };
+  delete safeUser.password_hash;
+  return safeUser;
+};
+
+// GET /api/auth/check-username?username= - availability check for signup
+router.get('/check-username', async (req, res) => {
+  try {
+    const username = String(req.query.username || '').trim();
+    if (!USERNAME_REGEX.test(username)) {
+      return res.json({ available: false, message: 'Invalid username format' });
+    }
+
+    const { data: existing } = await supabase
+      .from('users')
+      .select('id')
+      .eq('username', username)
+      .maybeSingle();
+
+    res.json({ available: !existing });
+  } catch (error) {
+    console.error('Check username error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// POST /api/auth/signup
 router.post('/signup', async (req, res) => {
   try {
-    const { email, password, username, firstName, lastName } = req.body;
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const username = String(req.body?.username || '').trim();
+    const firstName = String(req.body?.firstName || '').trim();
+    const lastName = String(req.body?.lastName || '').trim();
 
-    // Validate required fields
     if (!email || !password || !username || !firstName || !lastName) {
       return res.status(400).json({ message: 'All fields are required' });
     }
-
-    // Check if user already exists
-    const { data: existingUser } = await supabase
-      .from('users')
-      .select('email, username')
-      .or(`email.eq.${email},username.eq.${username}`)
-      .single();
-
-    if (existingUser) {
-      return res.status(400).json({ 
-        message: existingUser.email === email ? 'Email already exists' : 'Username already exists'
+    if (!EMAIL_REGEX.test(email)) {
+      return res.status(400).json({ message: 'Please enter a valid email address' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters long' });
+    }
+    if (password.length > 128) {
+      return res.status(400).json({ message: 'Password is too long' });
+    }
+    if (!USERNAME_REGEX.test(username)) {
+      return res.status(400).json({
+        message: 'Username must be 3-20 characters (letters, numbers, underscores)',
       });
     }
+    if (firstName.length > 50 || lastName.length > 50) {
+      return res.status(400).json({ message: 'Names must be 50 characters or fewer' });
+    }
 
-    // Hash password
-    const saltRounds = 12;
-    const hashedPassword = await bcrypt.hash(password, saltRounds);
+    const { data: existingEmail } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', email)
+      .maybeSingle();
 
-    // Create user
+    if (existingEmail) {
+      return res.status(400).json({ message: 'Email already exists' });
+    }
+
+    const { data: existingUsername } = await supabase
+      .from('users')
+      .select('id')
+      .eq('username', username)
+      .maybeSingle();
+
+    if (existingUsername) {
+      return res.status(400).json({ message: 'Username already exists' });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
     const { data: newUser, error } = await supabase
       .from('users')
-      .insert([{
-        email,
-        username,
-        first_name: firstName,
-        last_name: lastName,
-        password_hash: hashedPassword,
-        avatar_url: `https://ui-avatars.com/api/?name=${firstName}+${lastName}&background=3b82f6&color=fff&size=200`
-      }])
-      .select('id, email, username, first_name, last_name, avatar_url, created_at')
+      .insert([
+        {
+          email,
+          username,
+          first_name: firstName,
+          last_name: lastName,
+          password_hash: hashedPassword,
+          avatar_url: `https://ui-avatars.com/api/?name=${encodeURIComponent(
+            `${firstName} ${lastName}`
+          )}&background=e60023&color=fff&size=200`,
+        },
+      ])
+      .select(PUBLIC_FIELDS)
       .single();
 
     if (error) {
-      console.error('Signup error:', error);
+      if (error.code === '23505') {
+        return res.status(400).json({ message: 'Email or username already exists' });
+      }
+      console.error('Signup error:', error.message);
       return res.status(500).json({ message: 'Failed to create user' });
     }
 
-    // Generate token
-    const token = generateToken(newUser.id);
-
     res.status(201).json({
       message: 'User created successfully',
-      token,
-      user: newUser
+      token: generateToken(newUser.id),
+      user: newUser,
     });
   } catch (error) {
     console.error('Signup error:', error);
@@ -71,43 +129,35 @@ router.post('/signup', async (req, res) => {
   }
 });
 
-// Login user
+// POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
 
     if (!email || !password) {
       return res.status(400).json({ message: 'Email and password are required' });
     }
 
-    // Find user
     const { data: user, error } = await supabase
       .from('users')
       .select('*')
       .eq('email', email)
-      .single();
+      .maybeSingle();
 
     if (error || !user) {
-      return res.status(401).json({ message: 'Invalid credentials' });
+      return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    // Check password
     const isPasswordValid = await bcrypt.compare(password, user.password_hash);
-    
     if (!isPasswordValid) {
-      return res.status(401).json({ message: 'Invalid credentials' });
+      return res.status(401).json({ message: 'Invalid email or password' });
     }
-
-    // Generate token
-    const token = generateToken(user.id);
-
-    // Return user without password
-    const { password_hash, ...userWithoutPassword } = user;
 
     res.json({
       message: 'Login successful',
-      token,
-      user: userWithoutPassword
+      token: generateToken(user.id),
+      user: withoutPassword(user),
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -115,11 +165,10 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// Get current user
+// GET /api/auth/me
 router.get('/me', authenticateToken, async (req, res) => {
   try {
-    const { password_hash, ...userWithoutPassword } = req.user;
-    res.json({ user: userWithoutPassword });
+    res.json({ user: withoutPassword(req.user) });
   } catch (error) {
     console.error('Get user error:', error);
     res.status(500).json({ message: 'Server error' });

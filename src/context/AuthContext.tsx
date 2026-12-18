@@ -1,7 +1,44 @@
-import React, { ReactNode, useState, useEffect } from 'react';
-import axios from 'axios';
+/* eslint-disable react-refresh/only-export-components */
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  ReactNode,
+} from 'react';
 import Cookies from 'js-cookie';
-import { AuthContext, type User, type SignupData } from './auth';
+import { api, getErrorMessage } from '../lib/api';
+import type { User } from '../types';
+
+export interface SignupData {
+  email: string;
+  password: string;
+  username: string;
+  firstName: string;
+  lastName: string;
+}
+
+interface AuthContextType {
+  user: User | null;
+  login: (email: string, password: string) => Promise<void>;
+  signup: (userData: SignupData) => Promise<void>;
+  logout: () => void;
+  refreshUser: () => Promise<void>;
+  updateUser: (updates: Partial<User>) => void;
+  loading: boolean;
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+export const useAuth = () => {
+  const context = useContext(AuthContext);
+  if (context === undefined) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return context;
+};
 
 interface AuthProviderProps {
   children: ReactNode;
@@ -11,91 +48,102 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Set up axios interceptor to include token in requests
-  useEffect(() => {
-    const token = Cookies.get('token');
-    if (token) {
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-    }
+  const clearSession = useCallback(() => {
+    Cookies.remove('token');
+    setUser(null);
+  }, []);
 
-    // Response interceptor to handle token expiration
-    const responseInterceptor = axios.interceptors.response.use(
+  const logout = useCallback(() => {
+    clearSession();
+  }, [clearSession]);
+
+  // Clear the local session whenever the API reports an expired/invalid token.
+  useEffect(() => {
+    const interceptor = api.interceptors.response.use(
       (response) => response,
       (error) => {
-        if (error.response?.status === 401) {
-          logout();
+        if (error?.response?.status === 401) {
+          clearSession();
         }
         return Promise.reject(error);
       }
     );
 
     return () => {
-      axios.interceptors.response.eject(responseInterceptor);
+      api.interceptors.response.eject(interceptor);
     };
+  }, [clearSession]);
+
+  const refreshUser = useCallback(async () => {
+    const token = Cookies.get('token');
+    if (!token) {
+      setUser(null);
+      return;
+    }
+
+    const response = await api.get<{ user: User }>('/auth/me');
+    setUser(response.data.user);
   }, []);
 
-  // Check if user is logged in on app start
+  // Restore the session on first load.
   useEffect(() => {
-    const checkAuth = async () => {
-      try {
-        const token = Cookies.get('token');
-        if (token) {
-          const response = await axios.get('/auth/me');
-          setUser(response.data.user);
-        }
-      } catch (error) {
-        console.error('Auth check failed:', error);
-        Cookies.remove('token');
-        delete axios.defaults.headers.common['Authorization'];
-      } finally {
-        setLoading(false);
-      }
-    };
+    const token = Cookies.get('token');
+    if (!token) {
+      setLoading(false);
+      return;
+    }
 
-    checkAuth();
+    api
+      .get<{ user: User }>('/auth/me')
+      .then((response) => setUser(response.data.user))
+      .catch(() => {
+        Cookies.remove('token');
+        setUser(null);
+      })
+      .finally(() => setLoading(false));
   }, []);
 
-  const login = async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string) => {
     try {
-      const response = await axios.post('/auth/login', { email, password });
-      const { token, user } = response.data;
+      const response = await api.post<{ token: string; user: User }>('/auth/login', {
+        email,
+        password,
+      });
 
-      Cookies.set('token', token, { expires: 7 });
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-      setUser(user);
+      Cookies.set('token', response.data.token, { expires: 7, sameSite: 'lax' });
+      setUser(response.data.user);
     } catch (error) {
-      const err = error as { response?: { data?: { message?: string } } };
-      throw new Error(err.response?.data?.message || 'Login failed');
+      throw new Error(getErrorMessage(error, 'Login failed'));
     }
-  };
+  }, []);
 
-  const signup = async (userData: SignupData) => {
+  const signup = useCallback(async (userData: SignupData) => {
     try {
-      const response = await axios.post('/auth/signup', userData);
-      const { token, user } = response.data;
+      const response = await api.post<{ token: string; user: User }>('/auth/signup', userData);
 
-      Cookies.set('token', token, { expires: 7 });
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-      setUser(user);
+      Cookies.set('token', response.data.token, { expires: 7, sameSite: 'lax' });
+      setUser(response.data.user);
     } catch (error) {
-      const err = error as { response?: { data?: { message?: string } } };
-      throw new Error(err.response?.data?.message || 'Signup failed');
+      throw new Error(getErrorMessage(error, 'Signup failed'));
     }
-  };
+  }, []);
 
-  const logout = () => {
-    Cookies.remove('token');
-    delete axios.defaults.headers.common['Authorization'];
-    setUser(null);
-  };
+  const updateUser = useCallback((updates: Partial<User>) => {
+    setUser((previous) => (previous ? { ...previous, ...updates } : previous));
+  }, []);
 
-  const value = {
-    user,
-    login,
-    signup,
-    logout,
-    loading,
-  };
+  const value = useMemo(
+    () => ({
+      user,
+      login,
+      signup,
+      logout,
+      refreshUser,
+      updateUser,
+      loading,
+    }),
+    [user, login, signup, logout, refreshUser, updateUser, loading]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
