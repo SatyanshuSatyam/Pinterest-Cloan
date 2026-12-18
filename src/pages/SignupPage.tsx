@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getErrorMessage } from '../lib/api';
 import toast from 'react-hot-toast';
 
 const SignupPage: React.FC = () => {
@@ -28,13 +29,24 @@ const SignupPage: React.FC = () => {
       setLoading(false);
       return;
     }
+    if (!/^[a-zA-Z0-9_]{3,20}$/.test(formData.username.trim())) {
+      toast.error('Username must be 3-20 characters (letters, numbers, underscores)');
+      setLoading(false);
+      return;
+    }
 
     try {
-      await signup(formData);
+      await signup({
+        ...formData,
+        email: formData.email.trim(),
+        username: formData.username.trim(),
+        firstName: formData.firstName.trim(),
+        lastName: formData.lastName.trim(),
+      });
       toast.success('Account created successfully!');
       navigate('/');
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Signup failed'));
     } finally {
       setLoading(false);
     }
@@ -56,8 +68,8 @@ const SignupPage: React.FC = () => {
             <div className="w-16 h-16 bg-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
               <span className="text-white font-bold text-2xl">P</span>
             </div>
-            <h2 className="text-3xl font-bold text-gray-900">Join Pinterest</h2>
-            <p className="text-gray-600 mt-2">Find new ideas to try</p>
+            <h2 className="text-3xl font-bold text-gray-900">Join Pixlery</h2>
+            <p className="mt-2 text-gray-600">Find new ideas to try</p>
           </div>
 
           {/* Form */}

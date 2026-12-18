@@ -1,26 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Heart, Bookmark, ExternalLink, MoreHorizontal } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import axios from 'axios';
+import { Bookmark, ExternalLink, Heart, Share2 } from 'lucide-react';
 import toast from 'react-hot-toast';
-
-interface Pin {
-  id: string;
-  title: string;
-  description: string;
-  image_url: string;
-  link?: string;
-  likes_count: number;
-  saves_count: number;
-  users: {
-    id: string;
-    username: string;
-    first_name: string;
-    last_name: string;
-    avatar_url: string;
-  };
-}
+import { api, getErrorMessage } from '../lib/api';
+import { formatCount } from '../lib/format';
+import { useAuth } from '../context/AuthContext';
+import Avatar from './Avatar';
+import SaveToBoardModal from './SaveToBoardModal';
+import type { Pin } from '../types';
 
 interface PinCardProps {
   pin: Pin;
@@ -29,189 +16,247 @@ interface PinCardProps {
 
 const PinCard: React.FC<PinCardProps> = ({ pin, onPinUpdate }) => {
   const { user } = useAuth();
-  const [isLiked, setIsLiked] = useState(false);
-  const [isSaved, setIsSaved] = useState(false);
-  const [likesCount, setLikesCount] = useState(pin.likes_count);
-  const [savesCount, setSavesCount] = useState(pin.saves_count);
+  const [liked, setLiked] = useState(Boolean(pin.liked));
+  const [saved, setSaved] = useState(Boolean(pin.saved));
+  const [likesCount, setLikesCount] = useState(pin.likes_count ?? 0);
+  const [savesCount, setSavesCount] = useState(pin.saves_count ?? 0);
   const [imageLoaded, setImageLoaded] = useState(false);
+  const [imageError, setImageError] = useState(false);
   const [showOverlay, setShowOverlay] = useState(false);
+  const [showSaveModal, setShowSaveModal] = useState(false);
 
-  const handleLike = async (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    
+  useEffect(() => {
+    setLiked(Boolean(pin.liked));
+    setSaved(Boolean(pin.saved));
+    setLikesCount(pin.likes_count ?? 0);
+    setSavesCount(pin.saves_count ?? 0);
+  }, [pin.id, pin.liked, pin.saved, pin.likes_count, pin.saves_count]);
+
+  const handleLike = async (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+
     if (!user) {
-      toast.error('Please log in to like pins');
+      toast.error('Please log in to like Pins');
       return;
     }
 
     try {
-      const response = await axios.post(`/pins/${pin.id}/like`);
-      const newLikedState = response.data.liked;
-      
-      setIsLiked(newLikedState);
-      setLikesCount(prev => newLikedState ? prev + 1 : prev - 1);
-      
-      if (onPinUpdate) {
-        onPinUpdate(pin.id, { 
-          likes_count: newLikedState ? likesCount + 1 : likesCount - 1 
-        });
-      }
+      const response = await api.post<{ liked: boolean; likes_count?: number }>(
+        `/pins/${pin.id}/like`
+      );
+      const newLiked = Boolean(response.data.liked);
+      const nextCount =
+        typeof response.data.likes_count === 'number'
+          ? response.data.likes_count
+          : Math.max(0, likesCount + (newLiked ? 1 : -1));
+      setLiked(newLiked);
+      setLikesCount(nextCount);
+      onPinUpdate?.(pin.id, { liked: newLiked, likes_count: nextCount });
     } catch (error) {
-      toast.error('Failed to like pin');
+      toast.error(getErrorMessage(error, 'Failed to update like'));
     }
   };
 
-  const handleSave = async (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    
+  const handleOpenSave = (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
     if (!user) {
-      toast.error('Please log in to save pins');
+      toast.error('Please log in to save Pins');
       return;
     }
+    setShowSaveModal(true);
+  };
 
+  const handleSaved = (newSaved: boolean) => {
+    const delta = newSaved === saved ? 0 : newSaved ? 1 : -1;
+    const nextCount = Math.max(0, savesCount + delta);
+    setSaved(newSaved);
+    setSavesCount(nextCount);
+    onPinUpdate?.(pin.id, { saved: newSaved, saves_count: nextCount });
+  };
+
+  const handleShare = async (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const url = `${window.location.origin}/pin/${pin.id}`;
     try {
-      const response = await axios.post(`/pins/${pin.id}/save`);
-      const newSavedState = response.data.saved;
-      
-      setIsSaved(newSavedState);
-      setSavesCount(prev => newSavedState ? prev + 1 : prev - 1);
-      
-      toast.success(newSavedState ? 'Pin saved!' : 'Pin unsaved');
-      
-      if (onPinUpdate) {
-        onPinUpdate(pin.id, { 
-          saves_count: newSavedState ? savesCount + 1 : savesCount - 1 
-        });
+      if (navigator.share) {
+        await navigator.share({ title: pin.title, text: pin.description || undefined, url });
+      } else {
+        await navigator.clipboard.writeText(url);
+        toast.success('Link copied to clipboard');
       }
-    } catch (error) {
-      toast.error('Failed to save pin');
+    } catch {
+      // User cancelled the share sheet.
     }
   };
 
-  const handleExternalLink = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    
+  const handleExternalLink = (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
     if (pin.link) {
-      window.open(pin.link.startsWith('http') ? pin.link : `https://${pin.link}`, '_blank');
+      window.open(pin.link.startsWith('http') ? pin.link : `https://${pin.link}`, '_blank', 'noopener,noreferrer');
     }
   };
+
+  const author = pin.users;
 
   return (
-    <div 
-      className="relative group cursor-pointer break-inside-avoid mb-4"
-      onMouseEnter={() => setShowOverlay(true)}
-      onMouseLeave={() => setShowOverlay(false)}
-    >
-      <Link to={`/pin/${pin.id}`} className="block">
-        <div className="relative overflow-hidden rounded-lg bg-gray-200 shadow-md hover:shadow-lg transition-shadow duration-200">
-          {/* Image */}
-          <img
-            src={pin.image_url}
-            alt={pin.title}
-            loading="lazy"
-            onLoad={() => setImageLoaded(true)}
-            className={`w-full h-auto object-cover transition-transform duration-200 group-hover:scale-105 ${
-              imageLoaded ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
-          
-          {/* Loading placeholder */}
-          {!imageLoaded && (
-            <div className="absolute inset-0 bg-gray-200 animate-pulse flex items-center justify-center">
-              <div className="w-8 h-8 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin"></div>
+    <article className="group relative mb-4 break-inside-avoid">
+      <div
+        className="relative overflow-hidden rounded-2xl bg-gray-100"
+        onMouseEnter={() => setShowOverlay(true)}
+        onMouseLeave={() => setShowOverlay(false)}
+      >
+        <Link to={`/pin/${pin.id}`} className="block" aria-label={`View Pin: ${pin.title}`}>
+          {imageError ? (
+            <div className="flex aspect-[3/4] w-full flex-col items-center justify-center bg-gray-100 text-gray-400">
+              <span className="text-3xl">🖼️</span>
+              <span className="mt-2 text-xs">Image unavailable</span>
             </div>
+          ) : (
+            <img
+              src={pin.image_url}
+              alt={pin.title}
+              loading="lazy"
+              onLoad={() => setImageLoaded(true)}
+              onError={() => setImageError(true)}
+              className={`w-full h-auto object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                imageLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
           )}
 
-          {/* Overlay with actions */}
-          {showOverlay && (
-            <div className="absolute inset-0 bg-black bg-opacity-40 flex flex-col justify-between p-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-              {/* Top actions */}
-              <div className="flex justify-between items-start">
-                <div className="flex space-x-2">
-                  {pin.link && (
-                    <button
-                      onClick={handleExternalLink}
-                      className="p-2 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 transition-all"
-                      title="Visit link"
-                    >
-                      <ExternalLink size={16} className="text-gray-700" />
-                    </button>
-                  )}
-                </div>
-                
+          {!imageLoaded && !imageError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-gray-100">
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-300 border-t-gray-500" />
+            </div>
+          )}
+        </Link>
+
+        {/* Mobile save button (hover overlay is not available on touch devices) */}
+        <button
+          type="button"
+          onClick={handleOpenSave}
+          className={`sm:hidden absolute right-2 top-2 rounded-full px-3 py-1.5 text-xs font-semibold shadow ${
+            saved ? 'bg-black text-white' : 'bg-red-600 text-white'
+          }`}
+        >
+          {saved ? 'Saved' : 'Save'}
+        </button>
+
+        {/* Hover actions */}
+        <div
+          className={`pointer-events-none absolute inset-0 flex flex-col justify-between p-3 opacity-0 transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 ${
+            showOverlay ? 'opacity-100' : ''
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex gap-2">
+              {pin.link && (
                 <button
-                  onClick={handleSave}
-                  className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
-                    isSaved
-                      ? 'bg-black text-white'
-                      : 'bg-red-600 text-white hover:bg-red-700'
-                  }`}
+                  type="button"
+                  onClick={handleExternalLink}
+                  className="rounded-full bg-white/95 p-2 text-gray-700 shadow hover:bg-white"
+                  title="Visit link"
+                  aria-label="Visit destination link"
                 >
-                  {isSaved ? 'Saved' : 'Save'}
+                  <ExternalLink size={16} />
                 </button>
-              </div>
-
-              {/* Bottom actions */}
-              <div className="flex justify-between items-end">
-                <div className="flex space-x-2">
-                  <button
-                    onClick={handleLike}
-                    className="flex items-center space-x-1 p-2 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 transition-all"
-                  >
-                    <Heart 
-                      size={16} 
-                      className={isLiked ? 'text-red-500 fill-current' : 'text-gray-700'} 
-                    />
-                    <span className="text-xs text-gray-700">{likesCount}</span>
-                  </button>
-                  
-                  <button className="flex items-center space-x-1 p-2 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 transition-all">
-                    <Bookmark size={16} className="text-gray-700" />
-                    <span className="text-xs text-gray-700">{savesCount}</span>
-                  </button>
-                </div>
-
-                <button className="p-2 bg-white bg-opacity-90 rounded-full hover:bg-opacity-100 transition-all">
-                  <MoreHorizontal size={16} className="text-gray-700" />
-                </button>
-              </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Pin info */}
-        <div className="pt-2 px-1">
-          <h3 className="font-semibold text-gray-900 line-clamp-2 text-sm mb-1">
+            <button
+              type="button"
+              onClick={handleOpenSave}
+              className={`rounded-full px-4 py-2 text-sm font-semibold shadow transition-colors ${
+                saved ? 'bg-black text-white' : 'bg-red-600 text-white hover:bg-red-700'
+              }`}
+            >
+              {saved ? 'Saved' : 'Save'}
+            </button>
+          </div>
+
+          <div className="flex items-end justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleLike}
+                className="flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-2 text-xs text-gray-700 shadow hover:bg-white"
+                aria-label={liked ? 'Unlike Pin' : 'Like Pin'}
+                aria-pressed={liked}
+              >
+                <Heart
+                  size={16}
+                  className={liked ? 'fill-red-500 text-red-500' : 'text-gray-700'}
+                />
+                <span>{formatCount(likesCount)}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenSave}
+                className="flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-2 text-xs text-gray-700 shadow hover:bg-white"
+                aria-label="See who saved this Pin"
+              >
+                <Bookmark size={16} className={saved ? 'fill-black text-black' : 'text-gray-700'} />
+                <span>{formatCount(savesCount)}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleShare}
+              className="rounded-full bg-white/95 p-2 text-gray-700 shadow hover:bg-white"
+              aria-label="Share Pin"
+            >
+              <Share2 size={16} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Pin info */}
+      <div className="px-1 pt-2">
+        <Link to={`/pin/${pin.id}`}>
+          <h3 className="line-clamp-2 text-sm font-semibold text-gray-900 hover:underline">
             {pin.title}
           </h3>
-          
-          {pin.description && (
-            <p className="text-gray-600 text-xs line-clamp-2 mb-2">
-              {pin.description}
-            </p>
-          )}
+        </Link>
 
-          {/* User info */}
-          <Link 
-            to={`/user/${pin.users.id}`}
-            className="flex items-center space-x-2 hover:opacity-80 transition-opacity"
-            onClick={(e) => e.stopPropagation()}
+        {pin.description && (
+          <p className="mt-1 line-clamp-2 text-xs text-gray-600">{pin.description}</p>
+        )}
+
+        {author && (
+          <Link
+            to={`/user/${author.id}`}
+            className="mt-2 inline-flex max-w-full items-center gap-2 rounded-full pr-2 hover:opacity-80"
           >
-            <img
-              src={pin.users.avatar_url}
-              alt={pin.users.username}
-              className="w-6 h-6 rounded-full object-cover"
+            <Avatar
+              src={author.avatar_url}
+              firstName={author.first_name}
+              lastName={author.last_name}
+              username={author.username}
+              size="xs"
             />
-            <span className="text-xs text-gray-700 font-medium">
-              {pin.users.first_name} {pin.users.last_name}
+            <span className="truncate text-xs font-medium text-gray-700">
+              {author.first_name} {author.last_name}
             </span>
           </Link>
-        </div>
-      </Link>
-    </div>
+        )}
+      </div>
+
+      {showSaveModal && (
+        <SaveToBoardModal
+          pinId={pin.id}
+          isSaved={saved}
+          onClose={() => setShowSaveModal(false)}
+          onSaved={handleSaved}
+        />
+      )}
+    </article>
   );
 };
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getErrorMessage } from '../lib/api';
 import toast from 'react-hot-toast';
 
 const LoginPage: React.FC = () => {
@@ -21,11 +22,11 @@ const LoginPage: React.FC = () => {
     setLoading(true);
 
     try {
-      await login(email, password);
+      await login(email.trim(), password);
       toast.success('Welcome back!');
       navigate(from, { replace: true });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Login failed'));
     } finally {
       setLoading(false);
     }
@@ -41,7 +42,7 @@ const LoginPage: React.FC = () => {
               <span className="text-white font-bold text-2xl">P</span>
             </div>
             <h2 className="text-3xl font-bold text-gray-900">Welcome back</h2>
-            <p className="text-gray-600 mt-2">Sign in to your Pinterest account</p>
+            <p className="mt-2 text-gray-600">Sign in to your Pixlery account</p>
           </div>
 
           {/* Form */}
