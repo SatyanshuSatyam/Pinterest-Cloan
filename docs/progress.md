@@ -230,8 +230,8 @@ Approved plan: `docs/plans/phase-3-data-cutover.md`.
 
 ## Phase 4 — Legacy cleanup and restore drill
 
-Status: **implemented** (local cleanup and restore drill complete; branch
-committed locally, not pushed per approval).
+Status: **implemented** (local cleanup and restore drill complete; merged into
+`MigrationToJustPostgress` and pushed).
 
 Approved plan: `docs/plans/phase-4-cleanup.md` (plan commit `e446326`).
 
@@ -280,8 +280,11 @@ Approved plan: `docs/plans/phase-4-cleanup.md` (plan commit `e446326`).
   references in `server/`, `scripts/`, `compose.yaml`, or `readme.md`; no
   changes to `src/`, `server/`, or `migrations/0001_baseline.sql`.
 - `docker compose ps`: `pixlery-postgres` healthy on loopback `127.0.0.1:5432`.
-- `npm run build`: blocked in this environment by Windows Application Control
-  policy (`ERR_DLOPEN_FAILED` on `@rollup/rollup-win32-x64-msvc` native binary);
-  no frontend/build config changed in Phase 4 and the last successful build was
-  in Phase 3.
+- `npm run build`: passed in 7.24s using an approved temporary pure-WASM Rollup
+  fallback outside the repo (`@rollup/wasm-node@4.71.1`; no repo/package
+  changes). Normal `npm run build` remains blocked in this environment by
+  Windows Application Control on Rollup's native `.node` binary. Output hashes
+  match the Phase 3 build (`index-BPFt7UQP.css`, `index-CvHvpUyl.js`).
+- Final integration: `MigrationToJustPostgress` fast-forwarded to include all
+  Phase 1–4 commits and pushed to `origin`.
 

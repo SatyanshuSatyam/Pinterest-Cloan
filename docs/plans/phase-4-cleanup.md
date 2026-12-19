@@ -1,7 +1,7 @@
 # Phase 4 — Legacy cleanup and restore drill
 
 Branch: `migration/phase-4-cleanup` (from `99c380b`).
-Status: **approved and implemented** (see `docs/progress.md`; local commit, not pushed per approval).
+Status: **approved and implemented** (see `docs/progress.md`; merged into `MigrationToJustPostgress` and pushed).
 
 ## 1. Goal and guardrails
 
