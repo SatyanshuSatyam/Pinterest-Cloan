@@ -1,7 +1,7 @@
 # Phase 4 — Legacy cleanup and restore drill
 
 Branch: `migration/phase-4-cleanup` (from `99c380b`).
-Status: **draft — awaiting approval.** No files, env, or database state changes until approved.
+Status: **approved and implemented** (see `docs/progress.md`; local commit, not pushed per approval).
 
 ## 1. Goal and guardrails
 

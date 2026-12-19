@@ -58,8 +58,7 @@ The repository contains a **React + Vite + TypeScript + Tailwind** frontend and 
 │   ├── utils/               # Shared Pin queries/transforms
 │   └── server.js
 ├── migrations/              # SQL migrations (0001_baseline.sql)
-├── scripts/                 # migrate.sh, backup.sh, restore.sh
-└── supabase/migrations/     # legacy SQL schema history (pre-migration)
+└── scripts/                 # migrate.sh, backup.sh, backup-daily.sh, restore.sh
 ```
 
 ## Getting started
@@ -99,7 +98,7 @@ docker compose up -d
 scripts/migrate.sh
 ```
 
-The baseline schema lives in `migrations/0001_baseline.sql`. Backups and restores use `scripts/backup.sh` and `scripts/restore.sh`.
+The baseline schema lives in `migrations/0001_baseline.sql`. Backups and restores use `scripts/backup.sh`, `scripts/backup-daily.sh` and `scripts/restore.sh`.
 
 ### 4. Run the app
 
@@ -154,6 +153,6 @@ Health check: `GET http://localhost:5001/api/health`
 
 ## Notes
 
-- Boards and comments require the second migration. Until it is applied, the core app still works and those endpoints degrade gracefully (empty boards/comments, quick save without a board).
+- The baseline migration includes boards and comments, so those endpoints are available as soon as migrations are applied.
 - Followers/following lists open in a modal from the profile stats.
 - Ideas for future work: notifications, dark mode, password reset, video Pins, and richer board collaboration.

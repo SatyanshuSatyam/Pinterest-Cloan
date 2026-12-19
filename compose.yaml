@@ -1,6 +1,6 @@
 # Pixlery self-hosted PostgreSQL (Phase 1)
 #
-# Target is Postgres 17 because the live Supabase project runs 17.4 and the
+# Target is Postgres 17 because the source database ran 17.4 and the
 # migration rule is "same or newer, never older".
 #
 # Start:   docker compose up -d

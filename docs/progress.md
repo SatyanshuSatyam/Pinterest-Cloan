@@ -1,6 +1,6 @@
 # Migration Progress
 
-One branch per phase. Current branch: `migration/phase-3-data-cutover`.
+One branch per phase. Current branch: `migration/phase-4-cleanup`.
 
 ## Decisions
 
@@ -17,6 +17,7 @@ One branch per phase. Current branch: `migration/phase-3-data-cutover`.
 | 2026-12-19 | Supabase dashboard drift (storage buckets, cron, webhooks, hand-made objects) remains unknown by user decision. |
 | 2026-12-19 | Backup/restore uses container PG17 tools; host client is 18. |
 | 2026-12-19 | Phase 3 cutover is local-only (no hosted backend config in repo); old Supabase keys stay in `server/.env` for rollback until rotated/removed later. |
+| 2026-12-19 | Phase 4 removes legacy Supabase files and active Supabase keys from local `server/.env`; no local backup copy retained. External Supabase credential/project cleanup and off-machine backups remain follow-ups. |
 
 ## Environment
 
@@ -118,11 +119,11 @@ Compared via `information_schema` / catalog queries on both servers:
 - Dumps stay on the same machine (Windows filesystem, outside WSL). Off-machine
   copy is still recommended before cutover.
 
-### Remaining after local cutover (post-Phase 3)
+### Remaining follow-ups (after Phase 4)
 
 - Off-machine copy of backups.
-- Rotate Supabase keys/DB password; old keys remain only for rollback.
-- Decide when to remove legacy Supabase lines from `server/.env` and history files.
+- Rotate/delete Supabase keys and database password in the external Supabase
+  account; legacy local keys were removed in Phase 4.
 - Hosted production deployment, if needed, requires its own approved runbook.
 - Keep `JWT_SECRET` unchanged.
 
@@ -226,4 +227,61 @@ Approved plan: `docs/plans/phase-3-data-cutover.md`.
 - `npm run lint`, `npm run build`, `bash -n` on scripts all pass.
 - `docker compose up -d` / `docker compose ps`: `pixlery-postgres` healthy on
   `127.0.0.1:5432`; persistent `pixlery` counts unchanged after smoke/tests.
+
+## Phase 4 — Legacy cleanup and restore drill
+
+Status: **implemented** (local cleanup and restore drill complete; branch
+committed locally, not pushed per approval).
+
+Approved plan: `docs/plans/phase-4-cleanup.md` (plan commit `e446326`).
+
+### Approvals received
+
+- Plan approved; commit locally and do not push.
+- Programmatic removal of the 4 active Supabase key lines from `server/.env`
+  approved (no secret values printed; no backup copy retained).
+- Restore drill into scratch `pixlery_test` from latest verified local backup,
+  validation, then drop of `pixlery_test` approved.
+
+### Actions and results
+
+- Removed obsolete tracked legacy files (retained in Git history):
+  - `scripts/preflight-supabase.sh`
+  - `supabase/migrations/20250802112036_silver_rice.sql`
+  - `supabase/migrations/20251218000000_boards_comments.sql`
+- Updated `readme.md` project tree/scripts notes, `scripts/restore.sh` comment,
+  and `compose.yaml` header comment. Historical `docs/analysis/*`, prior phase
+  plans, and the applied baseline migration were left untouched.
+- `server/.env` cleaned programmatically:
+  - removed 4 active keys: `NEXT_PUBLIC_SUPABASE_URL`,
+    `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY`,
+    `SUPABASE_DB_URL`;
+  - preserved `DATABASE_URL` (exactly one), `JWT_SECRET`, Cloudinary keys, and
+    all other lines/values; no values printed; file remains gitignored.
+- Restore drill using `scripts/restore.sh` and verified local backup
+  `C:\Users\satya\PixleryBackups\pixlery_20261219T083721Z.dump` into scratch
+  `pixlery_test`:
+  - restored counts match persistent `pixlery`: `users=102, pins=422,
+    pin_likes=184, pin_saves=109, user_follows=774, boards=0, comments=0`;
+  - restored per-table fingerprints equal persistent `pixlery`;
+  - all four `updated_at` triggers present and enabled;
+  - `app_user` DML allowed (test insert rolled back), DDL denied,
+    `schema_migrations` denied;
+  - `scripts/migrate.sh` idempotent on restored DB: `applied=0 skipped=1`;
+  - read-only API smoke 45 assertions passed against restored scratch;
+  - integration suite passed 10, 1 skipped (`SIGTERM` requires POSIX signals on
+    Windows);
+  - scratch `pixlery_test` dropped; persistent `pixlery` fingerprints unchanged
+    and `schema_migrations=1`.
+- Post-cleanup runtime smoke using `server/.env` alone (no override): 45
+  assertions passed against persistent `pixlery`.
+- Static checks: `npm run lint` passed; `bash -n` passed on all remaining shell
+  scripts; no `@supabase` dependency in `server` manifests; no Supabase
+  references in `server/`, `scripts/`, `compose.yaml`, or `readme.md`; no
+  changes to `src/`, `server/`, or `migrations/0001_baseline.sql`.
+- `docker compose ps`: `pixlery-postgres` healthy on loopback `127.0.0.1:5432`.
+- `npm run build`: blocked in this environment by Windows Application Control
+  policy (`ERR_DLOPEN_FAILED` on `@rollup/rollup-win32-x64-msvc` native binary);
+  no frontend/build config changed in Phase 4 and the last successful build was
+  in Phase 3.
 

@@ -51,7 +51,7 @@ docker compose exec -T postgres pg_restore -U app_owner --no-owner --no-privileg
 docker compose exec -T postgres rm -f /tmp/pixlery_restore.list
 
 # Match the runner: app_user gets DML, never schema_migrations (absent in a
-# Supabase dump restored without the migration runner's bookkeeping table).
+# legacy dump restored without the migration runner's bookkeeping table).
 docker compose exec -T postgres psql -X -q -U app_owner -d "$target" -v ON_ERROR_STOP=1 <<'SQL'
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_user;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_user;
