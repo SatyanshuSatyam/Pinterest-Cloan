@@ -5,6 +5,7 @@ import authRoutes from './routes/auth.js';
 import pinRoutes from './routes/pins.js';
 import userRoutes from './routes/users.js';
 import boardRoutes from './routes/boards.js';
+import { closePool } from './config/database.js';
 
 dotenv.config();
 
@@ -57,6 +58,23 @@ app.use('*', (req, res) => {
   res.status(404).json({ message: 'Route not found' });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
+
+const shutdown = (signal) => {
+  console.log(`${signal} received, shutting down...`);
+  const forceExit = setTimeout(() => process.exit(1), 10000);
+  forceExit.unref();
+  server.close(async () => {
+    try {
+      await closePool();
+    } catch (error) {
+      console.error('Error closing PostgreSQL pool:', error.message);
+    }
+    process.exit(0);
+  });
+};
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

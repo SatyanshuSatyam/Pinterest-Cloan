@@ -1,7 +1,7 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { supabase } from '../config/database.js';
+import { queryMaybeOne, queryOne } from '../config/database.js';
 import { authenticateToken } from '../middleware/auth.js';
 
 const router = express.Router();
@@ -28,11 +28,10 @@ router.get('/check-username', async (req, res) => {
       return res.json({ available: false, message: 'Invalid username format' });
     }
 
-    const { data: existing } = await supabase
-      .from('users')
-      .select('id')
-      .eq('username', username)
-      .maybeSingle();
+    const { data: existing } = await queryMaybeOne(
+      'SELECT id FROM users WHERE username = $1',
+      [username]
+    );
 
     res.json({ available: !existing });
   } catch (error) {
@@ -71,21 +70,19 @@ router.post('/signup', async (req, res) => {
       return res.status(400).json({ message: 'Names must be 50 characters or fewer' });
     }
 
-    const { data: existingEmail } = await supabase
-      .from('users')
-      .select('id')
-      .eq('email', email)
-      .maybeSingle();
+    const { data: existingEmail } = await queryMaybeOne(
+      'SELECT id FROM users WHERE email = $1',
+      [email]
+    );
 
     if (existingEmail) {
       return res.status(400).json({ message: 'Email already exists' });
     }
 
-    const { data: existingUsername } = await supabase
-      .from('users')
-      .select('id')
-      .eq('username', username)
-      .maybeSingle();
+    const { data: existingUsername } = await queryMaybeOne(
+      'SELECT id FROM users WHERE username = $1',
+      [username]
+    );
 
     if (existingUsername) {
       return res.status(400).json({ message: 'Username already exists' });
@@ -93,22 +90,21 @@ router.post('/signup', async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(password, 12);
 
-    const { data: newUser, error } = await supabase
-      .from('users')
-      .insert([
-        {
-          email,
-          username,
-          first_name: firstName,
-          last_name: lastName,
-          password_hash: hashedPassword,
-          avatar_url: `https://ui-avatars.com/api/?name=${encodeURIComponent(
-            `${firstName} ${lastName}`
-          )}&background=e60023&color=fff&size=200`,
-        },
-      ])
-      .select(PUBLIC_FIELDS)
-      .single();
+    const { data: newUser, error } = await queryOne(
+      `INSERT INTO users (email, username, first_name, last_name, password_hash, avatar_url)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING ${PUBLIC_FIELDS}`,
+      [
+        email,
+        username,
+        firstName,
+        lastName,
+        hashedPassword,
+        `https://ui-avatars.com/api/?name=${encodeURIComponent(
+          `${firstName} ${lastName}`
+        )}&background=e60023&color=fff&size=200`,
+      ]
+    );
 
     if (error) {
       if (error.code === '23505') {
@@ -139,11 +135,10 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ message: 'Email and password are required' });
     }
 
-    const { data: user, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('email', email)
-      .maybeSingle();
+    const { data: user, error } = await queryMaybeOne(
+      'SELECT * FROM users WHERE email = $1',
+      [email]
+    );
 
     if (error || !user) {
       return res.status(401).json({ message: 'Invalid email or password' });

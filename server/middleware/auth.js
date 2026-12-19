@@ -1,5 +1,8 @@
 import jwt from 'jsonwebtoken';
-import { supabase } from '../config/database.js';
+import { queryMaybeOne } from '../config/database.js';
+
+const AUTH_USER_COLUMNS =
+  'id, email, username, first_name, last_name, avatar_url, bio, created_at, updated_at';
 
 const getToken = (req) => {
   const authHeader = req.headers.authorization || req.headers['authorization'];
@@ -12,11 +15,10 @@ const getToken = (req) => {
 const resolveUser = async (token) => {
   if (!token) return null;
   const decoded = jwt.verify(token, process.env.JWT_SECRET);
-  const { data: user, error } = await supabase
-    .from('users')
-    .select('*')
-    .eq('id', decoded.userId)
-    .maybeSingle();
+  const { data: user, error } = await queryMaybeOne(
+    `SELECT ${AUTH_USER_COLUMNS} FROM users WHERE id = $1`,
+    [decoded.userId]
+  );
 
   if (error || !user) return null;
   return user;

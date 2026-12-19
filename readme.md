@@ -2,15 +2,15 @@
 
 Pixlery is a full-stack Pinterest clone for discovering, saving and organizing visual ideas. Users upload images ("Pins"), browse a masonry feed, like and save Pins to boards, comment, follow creators, search Pins and people, and manage their profile.
 
-The repository contains a **React + Vite + TypeScript + Tailwind** frontend and an **Express + Supabase + Cloudinary** REST API.
+The repository contains a **React + Vite + TypeScript + Tailwind** frontend and an **Express + PostgreSQL + Cloudinary** REST API.
 
 ## Tech stack
 
 | Layer | Tools |
 | --- | --- |
 | Frontend | React 18, TypeScript, Vite, Tailwind CSS, React Router, Axios, react-hot-toast, react-masonry-css, react-infinite-scroll-component |
-| Backend | Node.js, Express, Supabase JS client (Postgres), JWT + bcrypt auth, Multer + Cloudinary uploads |
-| Database | Supabase Postgres with SQL migrations in `supabase/migrations` |
+| Backend | Node.js, Express, PostgreSQL via `pg`, JWT + bcrypt auth, Multer + Cloudinary uploads |
+| Database | Dockerized PostgreSQL 17 with SQL migrations in `migrations/` |
 
 ## What was fixed
 
@@ -52,12 +52,14 @@ The repository contains a **React + Vite + TypeScript + Tailwind** frontend and 
 │   ├── types.ts             # Shared TypeScript models
 │   └── App.tsx              # Routes
 ├── server/                  # Express API
-│   ├── config/              # Supabase + Cloudinary clients
+│   ├── config/              # PostgreSQL pool + Cloudinary client
 │   ├── middleware/          # JWT auth (required + optional), Multer upload
 │   ├── routes/              # auth, pins, users, boards
 │   ├── utils/               # Shared Pin queries/transforms
 │   └── server.js
-└── supabase/migrations/     # SQL schema (initial + boards/comments migration)
+├── migrations/              # SQL migrations (0001_baseline.sql)
+├── scripts/                 # migrate.sh, backup.sh, restore.sh
+└── supabase/migrations/     # legacy SQL schema history (pre-migration)
 ```
 
 ## Getting started
@@ -85,16 +87,19 @@ Root `.env`:
 VITE_API_URL=http://localhost:5001/api
 ```
 
-`server/.env`: Supabase URL/keys, `JWT_SECRET`, Cloudinary credentials, `PORT`.
+`server/.env`: `DATABASE_URL` (local Postgres `app_user` DSN), `JWT_SECRET`, Cloudinary credentials, `PORT`, optional `PGSSLMODE`/`PG_POOL_MAX`.
 
 ### 3. Set up the database
 
-Run the SQL migrations in `supabase/migrations` against your Supabase project (SQL Editor or Supabase CLI), in order:
+Start the local PostgreSQL 17 container and apply migrations:
 
-1. `20250802112036_silver_rice.sql` — core tables
-2. `20251218000000_boards_comments.sql` — boards, `pin_saves.board_id`, comments
+```bash
+cp .env.docker.example .env.docker   # fill in generated passwords
+docker compose up -d
+scripts/migrate.sh
+```
 
-> Supabase free-tier projects pause after inactivity. If the API cannot connect, open the Supabase dashboard and restore the project.
+The baseline schema lives in `migrations/0001_baseline.sql`. Backups and restores use `scripts/backup.sh` and `scripts/restore.sh`.
 
 ### 4. Run the app
 

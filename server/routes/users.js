@@ -1,13 +1,14 @@
 import express from 'express';
-import { supabase } from '../config/database.js';
+import { queryMaybeOne, queryOne, tryQuery, withTransaction } from '../config/database.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
 import { upload, handleUploadError } from '../middleware/upload.js';
-import { isMissingSchema, PIN_SELECT, transformPin } from '../utils/pins.js';
+import { PIN_SELECT_COLUMNS, transformPin } from '../utils/pins.js';
 
 const router = express.Router();
 
 const PUBLIC_FIELDS = 'id, username, first_name, last_name, avatar_url, bio, created_at';
 const LIST_FIELDS = 'id, username, first_name, last_name, avatar_url, bio';
+const UPDATED_FIELDS = 'id, email, username, first_name, last_name, avatar_url, bio, created_at';
 
 const parsePagination = (query) => {
   const page = Math.max(parseInt(query.page, 10) || 1, 1);
@@ -18,6 +19,14 @@ const parsePagination = (query) => {
 const sanitizeSearch = (value = '') =>
   String(value).replace(/[\\%,()]/g, ' ').trim().slice(0, 100);
 
+const toIlikePattern = (value) => `%${String(value).replace(/[\\%_]/g, '\\$&')}%`;
+
+const countRows = async (text, params) => {
+  const { data, error } = await tryQuery(text, params);
+  if (error) return 0;
+  return data?.[0]?.count || 0;
+};
+
 // GET /api/users/search?q= - search people
 router.get('/search', async (req, res) => {
   try {
@@ -26,13 +35,13 @@ router.get('/search', async (req, res) => {
 
     if (!query) return res.json({ users: [] });
 
-    const { data, error } = await supabase
-      .from('users')
-      .select(LIST_FIELDS)
-      .or(
-        `username.ilike.%${query}%,first_name.ilike.%${query}%,last_name.ilike.%${query}%`
-      )
-      .limit(limit);
+    const { data, error } = await tryQuery(
+      `SELECT ${LIST_FIELDS}
+       FROM users
+       WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
+       LIMIT $2`,
+      [toIlikePattern(query), limit]
+    );
 
     if (error) {
       console.error('Search users error:', error.message);
@@ -49,46 +58,41 @@ router.get('/search', async (req, res) => {
 // GET /api/users/:id - public profile with counts and viewer follow state
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
-    const { data: user, error } = await supabase
-      .from('users')
-      .select(PUBLIC_FIELDS)
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: user, error } = await queryMaybeOne(
+      `SELECT ${PUBLIC_FIELDS} FROM users WHERE id = $1`,
+      [req.params.id]
+    );
 
     if (error || !user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const [pinsResult, followersResult, followingResult, boardsResult] = await Promise.all([
-      supabase.from('pins').select('*', { count: 'exact', head: true }).eq('user_id', user.id),
-      supabase
-        .from('user_follows')
-        .select('*', { count: 'exact', head: true })
-        .eq('following_id', user.id),
-      supabase
-        .from('user_follows')
-        .select('*', { count: 'exact', head: true })
-        .eq('follower_id', user.id),
-      supabase.from('boards').select('*', { count: 'exact', head: true }).eq('user_id', user.id),
+    const [pinsCount, followersCount, followingCount, boardsCount] = await Promise.all([
+      countRows('SELECT COUNT(*)::int AS count FROM pins WHERE user_id = $1', [user.id]),
+      countRows('SELECT COUNT(*)::int AS count FROM user_follows WHERE following_id = $1', [
+        user.id,
+      ]),
+      countRows('SELECT COUNT(*)::int AS count FROM user_follows WHERE follower_id = $1', [
+        user.id,
+      ]),
+      countRows('SELECT COUNT(*)::int AS count FROM boards WHERE user_id = $1', [user.id]),
     ]);
 
     let isFollowing = false;
     if (req.user && req.user.id !== user.id) {
-      const { data: follow } = await supabase
-        .from('user_follows')
-        .select('id')
-        .eq('follower_id', req.user.id)
-        .eq('following_id', user.id)
-        .maybeSingle();
+      const { data: follow } = await queryMaybeOne(
+        'SELECT id FROM user_follows WHERE follower_id = $1 AND following_id = $2',
+        [req.user.id, user.id]
+      );
       isFollowing = Boolean(follow);
     }
 
     res.json({
       ...user,
-      pins_count: pinsResult.count || 0,
-      followers_count: followersResult.count || 0,
-      following_count: followingResult.count || 0,
-      boards_count: boardsResult.error ? 0 : boardsResult.count || 0,
+      pins_count: pinsCount,
+      followers_count: followersCount,
+      following_count: followingCount,
+      boards_count: boardsCount,
       is_following: isFollowing,
     });
   } catch (error) {
@@ -102,12 +106,15 @@ router.get('/:id/pins', optionalAuth, async (req, res) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
 
-    const { data: pins, error } = await supabase
-      .from('pins')
-      .select(PIN_SELECT)
-      .eq('user_id', req.params.id)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
+    const { data: pins, error } = await tryQuery(
+      `SELECT ${PIN_SELECT_COLUMNS}
+       FROM pins p
+       LEFT JOIN users u ON u.id = p.user_id
+       WHERE p.user_id = $1
+       ORDER BY p.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [req.params.id, limit, offset]
+    );
 
     if (error) {
       console.error('Get user pins error:', error.message);
@@ -134,71 +141,34 @@ router.get('/:id/saved', authenticateToken, async (req, res) => {
 
     const { page, limit, offset } = parsePagination(req.query);
 
-    let savedPins = [];
-    let saveError = null;
-
-    const withBoards = await supabase
-      .from('pin_saves')
-      .select(`
-        board_id,
-        boards ( id, name ),
-        pins!pin_saves_pin_id_fkey (
-          *,
-          users!pins_user_id_fkey (
-            id,
-            username,
-            first_name,
-            last_name,
-            avatar_url
-          ),
-          pin_likes (user_id),
-          pin_saves (user_id)
-        )
-      `)
-      .eq('user_id', req.params.id)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    if (withBoards.error && isMissingSchema(withBoards.error)) {
-      const fallback = await supabase
-        .from('pin_saves')
-        .select(`
-          pins!pin_saves_pin_id_fkey (
-            *,
-            users!pins_user_id_fkey (
-              id,
-              username,
-              first_name,
-              last_name,
-              avatar_url
-            ),
-            pin_likes (user_id),
-            pin_saves (user_id)
-          )
-        `)
-        .eq('user_id', req.params.id)
-        .order('created_at', { ascending: false })
-        .range(offset, offset + limit - 1);
-      savedPins = fallback.data || [];
-      saveError = fallback.error;
-    } else {
-      savedPins = withBoards.data || [];
-      saveError = withBoards.error;
-    }
+    const { data: savedRows, error: saveError } = await tryQuery(
+      `SELECT s.board_id,
+              b.name AS board_name,
+              ${PIN_SELECT_COLUMNS}
+       FROM pin_saves s
+       LEFT JOIN pins p ON p.id = s.pin_id
+       LEFT JOIN users u ON u.id = p.user_id
+       LEFT JOIN boards b ON b.id = s.board_id
+       WHERE s.user_id = $1
+       ORDER BY s.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [req.params.id, limit, offset]
+    );
 
     if (saveError) {
       console.error('Get saved pins error:', saveError.message);
       return res.status(500).json({ message: 'Failed to fetch saved pins' });
     }
 
-    const pins = savedPins
-      .map((save) => {
-        if (!save.pins) return null;
-        const boardInfo = Array.isArray(save.boards) ? save.boards[0] : save.boards;
+    const rows = savedRows || [];
+    const pins = rows
+      .map((row) => {
+        if (!row.id) return null;
+        const { board_id: boardId, board_name: boardName, ...pinRow } = row;
         return {
-          ...transformPin(save.pins, req.user.id),
-          board_id: save.board_id || null,
-          board_name: boardInfo?.name || null,
+          ...transformPin(pinRow, req.user.id),
+          board_id: boardId || null,
+          board_name: boardName || null,
         };
       })
       .filter(Boolean);
@@ -206,7 +176,7 @@ router.get('/:id/saved', authenticateToken, async (req, res) => {
     res.json({
       pins,
       page,
-      hasMore: savedPins.length === limit,
+      hasMore: rows.length === limit,
     });
   } catch (error) {
     console.error('Get saved pins error:', error);
@@ -249,12 +219,10 @@ router.patch('/:id', authenticateToken, async (req, res) => {
         });
       }
       if (username !== req.user.username) {
-        const { data: existing } = await supabase
-          .from('users')
-          .select('id')
-          .eq('username', username)
-          .neq('id', req.user.id)
-          .maybeSingle();
+        const { data: existing } = await queryMaybeOne(
+          'SELECT id FROM users WHERE username = $1 AND id <> $2',
+          [username, req.user.id]
+        );
         if (existing) {
           return res.status(400).json({ message: 'Username already exists' });
         }
@@ -274,12 +242,16 @@ router.patch('/:id', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: 'No fields to update' });
     }
 
-    const { data: user, error } = await supabase
-      .from('users')
-      .update(updates)
-      .eq('id', req.user.id)
-      .select('id, email, username, first_name, last_name, avatar_url, bio, created_at')
-      .single();
+    const entries = Object.entries(updates);
+    const setClauses = entries.map(([column], index) => `${column} = $${index + 1}`);
+    const values = entries.map(([, value]) => value);
+    const idPlaceholder = `$${values.length + 1}`;
+
+    const { data: user, error } = await queryOne(
+      `UPDATE users SET ${setClauses.join(', ')} WHERE id = ${idPlaceholder}
+       RETURNING ${UPDATED_FIELDS}`,
+      [...values, req.user.id]
+    );
 
     if (error) {
       if (error.code === '23505') {
@@ -311,12 +283,11 @@ router.post(
         return res.status(400).json({ message: 'Avatar image is required' });
       }
 
-      const { data: user, error } = await supabase
-        .from('users')
-        .update({ avatar_url: req.file.path })
-        .eq('id', req.user.id)
-        .select('id, email, username, first_name, last_name, avatar_url, bio, created_at')
-        .single();
+      const { data: user, error } = await queryOne(
+        `UPDATE users SET avatar_url = $1 WHERE id = $2
+         RETURNING ${UPDATED_FIELDS}`,
+        [req.file.path, req.user.id]
+      );
 
       if (error) {
         console.error('Update avatar error:', error.message);
@@ -334,11 +305,10 @@ router.post(
 // GET /api/users/:id/followers
 router.get('/:id/followers', async (req, res) => {
   try {
-    const { data: follows, error } = await supabase
-      .from('user_follows')
-      .select('follower_id')
-      .eq('following_id', req.params.id)
-      .limit(100);
+    const { data: follows, error } = await tryQuery(
+      'SELECT follower_id FROM user_follows WHERE following_id = $1 LIMIT 100',
+      [req.params.id]
+    );
 
     if (error) {
       return res.status(500).json({ message: 'Failed to fetch followers' });
@@ -346,10 +316,10 @@ router.get('/:id/followers', async (req, res) => {
     const ids = (follows || []).map((follow) => follow.follower_id);
     if (ids.length === 0) return res.json({ users: [] });
 
-    const { data: users, error: usersError } = await supabase
-      .from('users')
-      .select(LIST_FIELDS)
-      .in('id', ids);
+    const { data: users, error: usersError } = await tryQuery(
+      `SELECT ${LIST_FIELDS} FROM users WHERE id = ANY($1::uuid[])`,
+      [ids]
+    );
 
     if (usersError) {
       return res.status(500).json({ message: 'Failed to fetch followers' });
@@ -364,11 +334,10 @@ router.get('/:id/followers', async (req, res) => {
 // GET /api/users/:id/following
 router.get('/:id/following', async (req, res) => {
   try {
-    const { data: follows, error } = await supabase
-      .from('user_follows')
-      .select('following_id')
-      .eq('follower_id', req.params.id)
-      .limit(100);
+    const { data: follows, error } = await tryQuery(
+      'SELECT following_id FROM user_follows WHERE follower_id = $1 LIMIT 100',
+      [req.params.id]
+    );
 
     if (error) {
       return res.status(500).json({ message: 'Failed to fetch following' });
@@ -376,10 +345,10 @@ router.get('/:id/following', async (req, res) => {
     const ids = (follows || []).map((follow) => follow.following_id);
     if (ids.length === 0) return res.json({ users: [] });
 
-    const { data: users, error: usersError } = await supabase
-      .from('users')
-      .select(LIST_FIELDS)
-      .in('id', ids);
+    const { data: users, error: usersError } = await tryQuery(
+      `SELECT ${LIST_FIELDS} FROM users WHERE id = ANY($1::uuid[])`,
+      [ids]
+    );
 
     if (usersError) {
       return res.status(500).json({ message: 'Failed to fetch following' });
@@ -401,40 +370,58 @@ router.post('/:id/follow', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: 'Cannot follow yourself' });
     }
 
-    const { data: targetUser, error: userError } = await supabase
-      .from('users')
-      .select('id')
-      .eq('id', targetUserId)
-      .maybeSingle();
+    const { data: targetUser, error: userError } = await queryMaybeOne(
+      'SELECT id FROM users WHERE id = $1',
+      [targetUserId]
+    );
 
     if (userError || !targetUser) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const { data: existingFollow } = await supabase
-      .from('user_follows')
-      .select('id')
-      .eq('follower_id', currentUserId)
-      .eq('following_id', targetUserId)
-      .maybeSingle();
+    let outcome;
+    try {
+      outcome = await withTransaction(async (client) => {
+        let deleted;
+        try {
+          deleted = await client.query(
+            'DELETE FROM user_follows WHERE follower_id = $1 AND following_id = $2 RETURNING id',
+            [currentUserId, targetUserId]
+          );
+        } catch (error) {
+          error.followAction = 'unfollow';
+          throw error;
+        }
 
-    if (existingFollow) {
-      const { error } = await supabase
-        .from('user_follows')
-        .delete()
-        .eq('follower_id', currentUserId)
-        .eq('following_id', targetUserId);
+        if (deleted.rowCount > 0) {
+          return { message: 'User unfollowed', following: false };
+        }
 
-      if (error) return res.status(500).json({ message: 'Failed to unfollow user' });
-      return res.json({ message: 'User unfollowed', following: false });
+        try {
+          await client.query(
+            `INSERT INTO user_follows (follower_id, following_id)
+             VALUES ($1, $2)
+             ON CONFLICT (follower_id, following_id) DO NOTHING`,
+            [currentUserId, targetUserId]
+          );
+        } catch (error) {
+          error.followAction = 'follow';
+          throw error;
+        }
+
+        return { message: 'User followed', following: true };
+      });
+    } catch (error) {
+      if (error.followAction === 'unfollow') {
+        return res.status(500).json({ message: 'Failed to unfollow user' });
+      }
+      if (error.followAction === 'follow') {
+        return res.status(500).json({ message: 'Failed to follow user' });
+      }
+      throw error;
     }
 
-    const { error } = await supabase
-      .from('user_follows')
-      .insert([{ follower_id: currentUserId, following_id: targetUserId }]);
-
-    if (error) return res.status(500).json({ message: 'Failed to follow user' });
-    return res.json({ message: 'User followed', following: true });
+    return res.json(outcome);
   } catch (error) {
     console.error('Follow user error:', error);
     res.status(500).json({ message: 'Server error' });

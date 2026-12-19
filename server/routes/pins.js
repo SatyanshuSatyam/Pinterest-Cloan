@@ -1,13 +1,12 @@
 import express from 'express';
-import { supabase } from '../config/database.js';
+import { queryMaybeOne, queryOne, tryQuery, withTransaction } from '../config/database.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
 import { upload, handleUploadError } from '../middleware/upload.js';
 import cloudinary from '../config/cloudinary.js';
 import {
-  PIN_SELECT,
+  PIN_SELECT_COLUMNS,
   transformPin,
   transformPins,
-  isMissingSchema,
   getCommentsCount,
   getOrCreateDefaultBoard,
 } from '../utils/pins.js';
@@ -35,6 +34,8 @@ const parsePagination = (query) => {
 
 const sanitizeSearch = (value = '') =>
   String(value).replace(/[\\%,()]/g, ' ').trim().slice(0, 100);
+
+const toIlikePattern = (value) => `%${String(value).replace(/[\\%_]/g, '\\$&')}%`;
 
 const normalizeLink = (value = '') => {
   const link = String(value).trim();
@@ -73,20 +74,21 @@ router.get('/', optionalAuth, async (req, res) => {
     const feed = String(req.query.feed || '').trim();
     const exclude = String(req.query.exclude || '').trim();
 
-    let query = supabase
-      .from('pins')
-      .select(PIN_SELECT)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
+    const whereClauses = [];
+    const params = [];
 
     if (search) {
-      query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+      params.push(toIlikePattern(search));
+      const placeholder = `$${params.length}`;
+      whereClauses.push(`(p.title ILIKE ${placeholder} OR p.description ILIKE ${placeholder})`);
     }
     if (category) {
-      query = query.eq('category', category);
+      params.push(category);
+      whereClauses.push(`p.category = $${params.length}`);
     }
     if (exclude) {
-      query = query.neq('id', exclude);
+      params.push(exclude);
+      whereClauses.push(`p.id <> $${params.length}::uuid`);
     }
 
     if (feed === 'following') {
@@ -94,10 +96,10 @@ router.get('/', optionalAuth, async (req, res) => {
         return res.json({ pins: [], page, hasMore: false });
       }
 
-      const { data: follows, error: followError } = await supabase
-        .from('user_follows')
-        .select('following_id')
-        .eq('follower_id', req.user.id);
+      const { data: follows, error: followError } = await tryQuery(
+        'SELECT following_id FROM user_follows WHERE follower_id = $1',
+        [req.user.id]
+      );
 
       if (followError) {
         console.error('Following feed error:', followError.message);
@@ -108,10 +110,25 @@ router.get('/', optionalAuth, async (req, res) => {
       if (followingIds.length === 0) {
         return res.json({ pins: [], page, hasMore: false });
       }
-      query = query.in('user_id', followingIds);
+      params.push(followingIds);
+      whereClauses.push(`p.user_id = ANY($${params.length}::uuid[])`);
     }
 
-    const { data: pins, error } = await query;
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    params.push(limit, offset);
+    const limitPlaceholder = `$${params.length - 1}`;
+    const offsetPlaceholder = `$${params.length}`;
+
+    const { data: pins, error } = await tryQuery(
+      `SELECT ${PIN_SELECT_COLUMNS}
+       FROM pins p
+       LEFT JOIN users u ON u.id = p.user_id
+       ${whereSql}
+       ORDER BY p.created_at DESC
+       LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`,
+      params
+    );
+
     if (error) {
       console.error('Get pins error:', error.message);
       return res.status(500).json({ message: 'Failed to fetch pins' });
@@ -133,11 +150,10 @@ router.get('/:id/related', optionalAuth, async (req, res) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 12, 1), 24);
 
-    const { data: pin, error: pinError } = await supabase
-      .from('pins')
-      .select('id, category')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: pin, error: pinError } = await queryMaybeOne(
+      'SELECT id, category FROM pins WHERE id = $1',
+      [req.params.id]
+    );
 
     if (pinError || !pin) {
       return res.status(404).json({ message: 'Pin not found' });
@@ -145,13 +161,15 @@ router.get('/:id/related', optionalAuth, async (req, res) => {
 
     let related = [];
     if (pin.category) {
-      const { data, error } = await supabase
-        .from('pins')
-        .select(PIN_SELECT)
-        .eq('category', pin.category)
-        .neq('id', pin.id)
-        .order('created_at', { ascending: false })
-        .limit(limit);
+      const { data, error } = await tryQuery(
+        `SELECT ${PIN_SELECT_COLUMNS}
+         FROM pins p
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE p.category = $1 AND p.id <> $2
+         ORDER BY p.created_at DESC
+         LIMIT $3`,
+        [pin.category, pin.id, limit]
+      );
 
       if (error) {
         console.error('Related pins error:', error.message);
@@ -162,12 +180,15 @@ router.get('/:id/related', optionalAuth, async (req, res) => {
 
     if (related.length < limit) {
       const excludeIds = [pin.id, ...related.map((item) => item.id)];
-      const { data: extra } = await supabase
-        .from('pins')
-        .select(PIN_SELECT)
-        .not('id', 'in', `(${excludeIds.join(',')})`)
-        .order('created_at', { ascending: false })
-        .limit(limit - related.length);
+      const { data: extra } = await tryQuery(
+        `SELECT ${PIN_SELECT_COLUMNS}
+         FROM pins p
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE NOT (p.id = ANY($1::uuid[]))
+         ORDER BY p.created_at DESC
+         LIMIT $2`,
+        [excludeIds, limit - related.length]
+      );
 
       if (extra) related = [...related, ...extra];
     }
@@ -182,11 +203,13 @@ router.get('/:id/related', optionalAuth, async (req, res) => {
 // GET /api/pins/:id - single pin with counts and viewer state
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
-    const { data: pin, error } = await supabase
-      .from('pins')
-      .select(PIN_SELECT)
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: pin, error } = await queryMaybeOne(
+      `SELECT ${PIN_SELECT_COLUMNS}
+       FROM pins p
+       LEFT JOIN users u ON u.id = p.user_id
+       WHERE p.id = $1`,
+      [req.params.id]
+    );
 
     if (error || !pin) {
       return res.status(404).json({ message: 'Pin not found' });
@@ -197,12 +220,10 @@ router.get('/:id', optionalAuth, async (req, res) => {
     pinWithDetails.author_is_following = false;
 
     if (req.user && req.user.id !== pin.user_id) {
-      const { data: follow } = await supabase
-        .from('user_follows')
-        .select('id')
-        .eq('follower_id', req.user.id)
-        .eq('following_id', pin.user_id)
-        .maybeSingle();
+      const { data: follow } = await queryMaybeOne(
+        'SELECT id FROM user_follows WHERE follower_id = $1 AND following_id = $2',
+        [req.user.id, pin.user_id]
+      );
       pinWithDetails.author_is_following = Boolean(follow);
     }
 
@@ -240,20 +261,24 @@ router.post(
 
       const safeCategory = CATEGORIES.includes(category) ? category : 'general';
 
-      const { data: pin, error } = await supabase
-        .from('pins')
-        .insert([
-          {
-            title: String(title).trim(),
-            description: String(description || '').trim(),
-            link: normalizedLink,
-            category: safeCategory,
-            image_url: req.file.path,
-            user_id: req.user.id,
-          },
-        ])
-        .select(PIN_SELECT)
-        .single();
+      const { data: pin, error } = await queryOne(
+        `WITH inserted AS (
+           INSERT INTO pins (title, description, link, category, image_url, user_id)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING *
+         )
+         SELECT ${PIN_SELECT_COLUMNS}
+         FROM inserted p
+         LEFT JOIN users u ON u.id = p.user_id`,
+        [
+          String(title).trim(),
+          String(description || '').trim(),
+          normalizedLink,
+          safeCategory,
+          req.file.path,
+          req.user.id,
+        ]
+      );
 
       if (error) {
         console.error('Create pin error:', error.message);
@@ -276,11 +301,10 @@ router.post(
 // PATCH /api/pins/:id - edit own pin details
 router.patch('/:id', authenticateToken, async (req, res) => {
   try {
-    const { data: pin, error: pinError } = await supabase
-      .from('pins')
-      .select('id, user_id')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: pin, error: pinError } = await queryMaybeOne(
+      'SELECT id, user_id FROM pins WHERE id = $1',
+      [req.params.id]
+    );
 
     if (pinError || !pin) {
       return res.status(404).json({ message: 'Pin not found' });
@@ -327,12 +351,21 @@ router.patch('/:id', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: 'No fields to update' });
     }
 
-    const { data: updated, error } = await supabase
-      .from('pins')
-      .update(updates)
-      .eq('id', req.params.id)
-      .select(PIN_SELECT)
-      .single();
+    const entries = Object.entries(updates);
+    const setClauses = entries.map(([column], index) => `${column} = $${index + 1}`);
+    const values = entries.map(([, value]) => value);
+    const idPlaceholder = `$${values.length + 1}`;
+
+    const { data: updated, error } = await queryOne(
+      `WITH updated AS (
+         UPDATE pins SET ${setClauses.join(', ')} WHERE id = ${idPlaceholder}
+         RETURNING *
+       )
+       SELECT ${PIN_SELECT_COLUMNS}
+       FROM updated p
+       LEFT JOIN users u ON u.id = p.user_id`,
+      [...values, req.params.id]
+    );
 
     if (error) {
       console.error('Update pin error:', error.message);
@@ -349,11 +382,10 @@ router.patch('/:id', authenticateToken, async (req, res) => {
 // DELETE /api/pins/:id - delete own pin
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
-    const { data: pin, error: pinError } = await supabase
-      .from('pins')
-      .select('id, user_id, image_url')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: pin, error: pinError } = await queryMaybeOne(
+      'SELECT id, user_id, image_url FROM pins WHERE id = $1',
+      [req.params.id]
+    );
 
     if (pinError || !pin) {
       return res.status(404).json({ message: 'Pin not found' });
@@ -362,7 +394,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Not authorized to delete this pin' });
     }
 
-    const { error } = await supabase.from('pins').delete().eq('id', req.params.id);
+    const { error } = await tryQuery('DELETE FROM pins WHERE id = $1', [req.params.id]);
     if (error) {
       console.error('Delete pin error:', error.message);
       return res.status(500).json({ message: 'Failed to delete pin' });
@@ -382,47 +414,67 @@ router.post('/:id/like', authenticateToken, async (req, res) => {
     const pinId = req.params.id;
     const userId = req.user.id;
 
-    const { data: pin, error: pinError } = await supabase
-      .from('pins')
-      .select('id')
-      .eq('id', pinId)
-      .maybeSingle();
+    const { data: pin, error: pinError } = await queryMaybeOne(
+      'SELECT id FROM pins WHERE id = $1',
+      [pinId]
+    );
 
     if (pinError || !pin) {
       return res.status(404).json({ message: 'Pin not found' });
     }
 
-    const { data: existingLike } = await supabase
-      .from('pin_likes')
-      .select('id')
-      .eq('pin_id', pinId)
-      .eq('user_id', userId)
-      .maybeSingle();
+    let outcome;
+    try {
+      outcome = await withTransaction(async (client) => {
+        let deleted;
+        try {
+          deleted = await client.query(
+            'DELETE FROM pin_likes WHERE pin_id = $1 AND user_id = $2 RETURNING id',
+            [pinId, userId]
+          );
+        } catch (error) {
+          error.likeAction = 'unlike';
+          throw error;
+        }
 
-    if (existingLike) {
-      const { error } = await supabase
-        .from('pin_likes')
-        .delete()
-        .eq('pin_id', pinId)
-        .eq('user_id', userId);
-      if (error) return res.status(500).json({ message: 'Failed to unlike pin' });
-    } else {
-      const { error } = await supabase
-        .from('pin_likes')
-        .insert([{ pin_id: pinId, user_id: userId }]);
-      if (error) return res.status(500).json({ message: 'Failed to like pin' });
+        const existingLike = deleted.rowCount > 0;
+        if (!existingLike) {
+          try {
+            await client.query(
+              `INSERT INTO pin_likes (pin_id, user_id)
+               VALUES ($1, $2)
+               ON CONFLICT (pin_id, user_id) DO NOTHING`,
+              [pinId, userId]
+            );
+          } catch (error) {
+            error.likeAction = 'like';
+            throw error;
+          }
+        }
+
+        const countResult = await client.query(
+          'SELECT COUNT(*)::int AS count FROM pin_likes WHERE pin_id = $1',
+          [pinId]
+        );
+        const likesCount = countResult.rows[0]?.count || 0;
+
+        return {
+          message: existingLike ? 'Pin unliked' : 'Pin liked',
+          liked: !existingLike,
+          likes_count: likesCount,
+        };
+      });
+    } catch (error) {
+      if (error.likeAction === 'unlike') {
+        return res.status(500).json({ message: 'Failed to unlike pin' });
+      }
+      if (error.likeAction === 'like') {
+        return res.status(500).json({ message: 'Failed to like pin' });
+      }
+      throw error;
     }
 
-    const { count } = await supabase
-      .from('pin_likes')
-      .select('*', { count: 'exact', head: true })
-      .eq('pin_id', pinId);
-
-    res.json({
-      message: existingLike ? 'Pin unliked' : 'Pin liked',
-      liked: !existingLike,
-      likes_count: count ?? 0,
-    });
+    res.json(outcome);
   } catch (error) {
     console.error('Like pin error:', error);
     res.status(500).json({ message: 'Server error' });
@@ -436,104 +488,127 @@ router.post('/:id/save', authenticateToken, async (req, res) => {
     const userId = req.user.id;
     const boardId = req.body?.boardId ? String(req.body.boardId) : null;
 
-    const { data: pin, error: pinError } = await supabase
-      .from('pins')
-      .select('id')
-      .eq('id', pinId)
-      .maybeSingle();
+    const { data: pin, error: pinError } = await queryMaybeOne(
+      'SELECT id FROM pins WHERE id = $1',
+      [pinId]
+    );
 
     if (pinError || !pin) {
       return res.status(404).json({ message: 'Pin not found' });
     }
 
     if (boardId) {
-      const { data: board, error: boardError } = await supabase
-        .from('boards')
-        .select('id, user_id')
-        .eq('id', boardId)
-        .maybeSingle();
+      const { data: board, error: boardError } = await queryMaybeOne(
+        'SELECT id, user_id FROM boards WHERE id = $1',
+        [boardId]
+      );
 
       if (boardError) {
-        if (isMissingSchema(boardError)) {
-          return res.status(503).json({
-            message: 'Boards are not enabled yet. Apply the latest database migration.',
-          });
-        }
+        console.error('Save pin board lookup error:', boardError.message);
         return res.status(500).json({ message: 'Failed to verify board' });
       }
       if (!board) return res.status(404).json({ message: 'Board not found' });
       if (board.user_id !== userId) {
         return res.status(403).json({ message: 'Not authorized to use this board' });
       }
-    }
 
-    const { data: existingSave } = await supabase
-      .from('pin_saves')
-      .select('id')
-      .eq('pin_id', pinId)
-      .eq('user_id', userId)
-      .maybeSingle();
+      try {
+        await withTransaction(async (client) => {
+          const existing = await client.query(
+            'SELECT id FROM pin_saves WHERE pin_id = $1 AND user_id = $2 FOR UPDATE',
+            [pinId, userId]
+          );
 
-    if (boardId) {
-      if (existingSave) {
-        const { error } = await supabase
-          .from('pin_saves')
-          .update({ board_id: boardId })
-          .eq('id', existingSave.id);
-        if (error) {
-          if (isMissingSchema(error)) {
-            return res.status(503).json({
-              message: 'Boards are not enabled yet. Apply the latest database migration.',
-            });
+          if (existing.rows[0]) {
+            try {
+              await client.query('UPDATE pin_saves SET board_id = $1 WHERE id = $2', [
+                boardId,
+                existing.rows[0].id,
+              ]);
+            } catch (error) {
+              error.saveAction = 'move';
+              throw error;
+            }
+          } else {
+            try {
+              await client.query(
+                `INSERT INTO pin_saves (pin_id, user_id, board_id)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (pin_id, user_id) DO UPDATE SET board_id = EXCLUDED.board_id`,
+                [pinId, userId, boardId]
+              );
+            } catch (error) {
+              error.saveAction = 'save-board';
+              throw error;
+            }
           }
+        });
+      } catch (error) {
+        if (error.saveAction === 'move') {
           return res.status(500).json({ message: 'Failed to move pin to board' });
         }
-      } else {
-        const { error } = await supabase
-          .from('pin_saves')
-          .insert([{ pin_id: pinId, user_id: userId, board_id: boardId }]);
-        if (error) {
-          if (isMissingSchema(error)) {
-            return res.status(503).json({
-              message: 'Boards are not enabled yet. Apply the latest database migration.',
-            });
-          }
+        if (error.saveAction === 'save-board') {
           return res.status(500).json({ message: 'Failed to save pin to board' });
         }
+        throw error;
       }
 
       return res.json({ message: 'Pin saved to board', saved: true, boardId });
     }
 
     // No boardId: toggle quick save
-    if (existingSave) {
-      const { error } = await supabase
-        .from('pin_saves')
-        .delete()
-        .eq('pin_id', pinId)
-        .eq('user_id', userId);
-      if (error) return res.status(500).json({ message: 'Failed to unsave pin' });
+    let outcome;
+    try {
+      outcome = await withTransaction(async (client) => {
+        let deleted;
+        try {
+          deleted = await client.query(
+            'DELETE FROM pin_saves WHERE pin_id = $1 AND user_id = $2 RETURNING id',
+            [pinId, userId]
+          );
+        } catch (error) {
+          error.saveAction = 'unsave';
+          throw error;
+        }
+
+        if (deleted.rowCount > 0) {
+          return { kind: 'removed' };
+        }
+
+        const defaultBoard = await getOrCreateDefaultBoard(userId, client);
+        const defaultBoardId = defaultBoard?.id || null;
+
+        try {
+          await client.query(
+            `INSERT INTO pin_saves (pin_id, user_id, board_id)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (pin_id, user_id) DO NOTHING`,
+            [pinId, userId, defaultBoardId]
+          );
+        } catch (error) {
+          error.saveAction = 'save';
+          throw error;
+        }
+
+        return { kind: 'saved', boardId: defaultBoardId };
+      });
+    } catch (error) {
+      if (error.saveAction === 'unsave') {
+        return res.status(500).json({ message: 'Failed to unsave pin' });
+      }
+      if (error.saveAction === 'save') {
+        return res.status(500).json({ message: 'Failed to save pin' });
+      }
+      throw error;
+    }
+
+    if (outcome.kind === 'removed') {
       return res.json({ message: 'Pin unsaved', saved: false, boardId: null });
     }
-
-    const defaultBoard = await getOrCreateDefaultBoard(userId);
-    const payload = { pin_id: pinId, user_id: userId };
-    if (defaultBoard?.id) payload.board_id = defaultBoard.id;
-
-    let { error } = await supabase.from('pin_saves').insert([payload]);
-    if (error && defaultBoard?.id && isMissingSchema(error)) {
-      // Migration not applied yet: fall back to a plain save.
-      const retry = await supabase
-        .from('pin_saves')
-        .insert([{ pin_id: pinId, user_id: userId }]);
-      error = retry.error;
-    }
-    if (error) return res.status(500).json({ message: 'Failed to save pin' });
-
-    res.json({
+    return res.json({
       message: 'Pin saved',
       saved: true,
-      boardId: defaultBoard?.id || null,
+      boardId: outcome.boardId || null,
     });
   } catch (error) {
     console.error('Save pin error:', error);
@@ -544,42 +619,38 @@ router.post('/:id/save', authenticateToken, async (req, res) => {
 // GET /api/pins/:id/comments
 router.get('/:id/comments', async (req, res) => {
   try {
-    const { data: pin } = await supabase
-      .from('pins')
-      .select('id')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: pin } = await queryMaybeOne('SELECT id FROM pins WHERE id = $1', [
+      req.params.id,
+    ]);
 
     if (!pin) {
       return res.status(404).json({ message: 'Pin not found' });
     }
 
-    const { data: comments, error } = await supabase
-      .from('comments')
-      .select(`
-        *,
-        users!comments_user_id_fkey (
-          id,
-          username,
-          first_name,
-          last_name,
-          avatar_url
-        )
-      `)
-      .eq('pin_id', req.params.id)
-      .order('created_at', { ascending: true });
+    const { data: comments, error } = await tryQuery(
+      `SELECT c.*,
+              CASE WHEN u.id IS NULL THEN NULL ELSE json_build_object(
+                'id', u.id,
+                'username', u.username,
+                'first_name', u.first_name,
+                'last_name', u.last_name,
+                'avatar_url', u.avatar_url
+              ) END AS users
+       FROM comments c
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.pin_id = $1
+       ORDER BY c.created_at ASC`,
+      [req.params.id]
+    );
 
     if (error) {
-      if (isMissingSchema(error)) {
-        return res.json({ comments: [], enabled: false });
-      }
       console.error('Get comments error:', error.message);
       return res.status(500).json({ message: 'Failed to load comments' });
     }
 
     res.json({ comments: comments || [], enabled: true });
   } catch (error) {
-    console.error('Get comments error:', error);
+    console.error('Get pin comments error:', error);
     res.status(500).json({ message: 'Server error' });
   }
 });
@@ -595,37 +666,34 @@ router.post('/:id/comments', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: 'Comment must be 500 characters or fewer' });
     }
 
-    const { data: pin } = await supabase
-      .from('pins')
-      .select('id')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: pin } = await queryMaybeOne('SELECT id FROM pins WHERE id = $1', [
+      req.params.id,
+    ]);
 
     if (!pin) {
       return res.status(404).json({ message: 'Pin not found' });
     }
 
-    const { data: comment, error } = await supabase
-      .from('comments')
-      .insert([{ pin_id: req.params.id, user_id: req.user.id, text }])
-      .select(`
-        *,
-        users!comments_user_id_fkey (
-          id,
-          username,
-          first_name,
-          last_name,
-          avatar_url
-        )
-      `)
-      .single();
+    const { data: comment, error } = await queryOne(
+      `WITH inserted AS (
+         INSERT INTO comments (pin_id, user_id, text)
+         VALUES ($1, $2, $3)
+         RETURNING *
+       )
+       SELECT inserted.*,
+              CASE WHEN u.id IS NULL THEN NULL ELSE json_build_object(
+                'id', u.id,
+                'username', u.username,
+                'first_name', u.first_name,
+                'last_name', u.last_name,
+                'avatar_url', u.avatar_url
+              ) END AS users
+       FROM inserted
+       LEFT JOIN users u ON u.id = inserted.user_id`,
+      [req.params.id, req.user.id, text]
+    );
 
     if (error) {
-      if (isMissingSchema(error)) {
-        return res.status(503).json({
-          message: 'Comments are not enabled yet. Apply the latest database migration.',
-        });
-      }
       console.error('Create comment error:', error.message);
       return res.status(500).json({ message: 'Failed to post comment' });
     }
@@ -640,28 +708,25 @@ router.post('/:id/comments', authenticateToken, async (req, res) => {
 // DELETE /api/pins/:pinId/comments/:commentId
 router.delete('/:pinId/comments/:commentId', authenticateToken, async (req, res) => {
   try {
-    const { data: comment, error: commentError } = await supabase
-      .from('comments')
-      .select('id, user_id, pin_id')
-      .eq('id', req.params.commentId)
-      .maybeSingle();
+    const { data: comment, error: commentError } = await queryMaybeOne(
+      'SELECT id, user_id, pin_id FROM comments WHERE id = $1',
+      [req.params.commentId]
+    );
 
     if (commentError || !comment) {
       return res.status(404).json({ message: 'Comment not found' });
     }
 
-    const { data: pin } = await supabase
-      .from('pins')
-      .select('user_id')
-      .eq('id', comment.pin_id)
-      .maybeSingle();
+    const { data: pin } = await queryMaybeOne('SELECT user_id FROM pins WHERE id = $1', [
+      comment.pin_id,
+    ]);
 
     const canDelete = comment.user_id === req.user.id || pin?.user_id === req.user.id;
     if (!canDelete) {
       return res.status(403).json({ message: 'Not authorized to delete this comment' });
     }
 
-    const { error } = await supabase.from('comments').delete().eq('id', comment.id);
+    const { error } = await tryQuery('DELETE FROM comments WHERE id = $1', [comment.id]);
     if (error) {
       console.error('Delete comment error:', error.message);
       return res.status(500).json({ message: 'Failed to delete comment' });

@@ -1,6 +1,6 @@
 # Migration Progress
 
-One branch per phase. Current branch: `migration/phase-1-docker-db`.
+One branch per phase. Current branch: `migration/phase-2-data-layer`.
 
 ## Decisions
 
@@ -122,4 +122,58 @@ Compared via `information_schema` / catalog queries on both servers:
 - Off-machine copy of backups.
 - Keep `JWT_SECRET` identical at cutover.
 - Rotate Supabase keys/DB password after cutover.
-- Phase 2 (data-layer rewrite) has not started; requires plan + approval.
+
+## Phase 2 — Data layer (`pg`)
+
+Status: **complete** (all `/api` routes ported; parity and integration tests pass).
+
+Approved plan: `docs/plans/phase-2-data-layer.md`.
+
+### Files changed
+
+- `server/config/database.js` — `pg.Pool` from `DATABASE_URL`, optional `PGSSLMODE`
+  / `PG_POOL_MAX`, pool error handler, `tryQuery` / `queryOne` / `queryMaybeOne` /
+  `withTransaction` / `closePool`, and a timestamptz (OID 1184) parser that emits
+  PostgREST-style ISO strings (`+00:00`, preserved fractional precision).
+- `server/utils/pins.js` — shared `PIN_SELECT_COLUMNS` (embedded `users`,
+  `pin_likes`, `pin_saves` as JSON), `transformPin` / `transformPins`,
+  `getCommentsCount`, race-safe `getOrCreateDefaultBoard`; removed
+  `isMissingSchema` schema-fallback logic.
+- `server/middleware/auth.js` — explicit user column list (includes `updated_at`,
+  excludes `password_hash`), same 401 behavior.
+- `server/routes/auth.js` — parameterized queries, unique violation handling
+  (`23505`), unchanged signup/login/me/check-username response shapes.
+- `server/routes/users.js` — parameterized list/profile/save/search/follow
+  queries; transactions + delete-returning + `ON CONFLICT` toggles; escaped
+  `ILIKE` wildcards for search.
+- `server/routes/boards.js` — parameterized board CRUD, embedded owner shape,
+  aggregated `pins_count` / `cover_url` enrichment.
+- `server/routes/pins.js` — parameterized feed filters (search/category/exclude/
+  following), detail/related/comments, transactions for like/save toggles and
+  board moves, Cloudinary cleanup preserved.
+- `server/server.js` — graceful `SIGINT`/`SIGTERM` shutdown closing HTTP server
+  and pool, with forced-exit timer.
+- `server/package.json`, `server/package-lock.json` — added `pg`, removed
+  `@supabase/supabase-js`, added `test: node --test`.
+- `server/.env.example` — `DATABASE_URL` and optional pool/SSL notes.
+- `server/test/api.test.js` — integration suite (starts real server on ephemeral
+  port, `app_user` DSN against scratch `*_test` database).
+- `readme.md` — backend/database setup references updated.
+- `scripts/restore.sh` — guard so `schema_migrations` revoke is skipped when a
+  dump has no migration bookkeeping table.
+
+`server/.env` was not edited or read during Phase 2; tests inject env vars.
+
+### Validation
+
+| Check | Result |
+| --- | --- |
+| Fresh Supabase preflight + backup | PASS — no drift, counts unchanged; snapshot `supabase_public_20261219T080646Z.dump` |
+| Scratch DB `pixlery_test` from baseline + snapshot data | PASS — counts match live snapshot; `app_user` denied `schema_migrations` |
+| Read-only parity fixtures (old Supabase server → new `pg` server) | PASS — 43/43 responses deep-equal (timestamps, shapes, counts, errors) |
+| Integration tests (`node --test` via `app_user`) | PASS — 10 passed, 1 skipped (`SIGTERM` handler requires POSIX signals; skipped on Windows) |
+| `node --check` on changed server files | PASS |
+| `npm run lint` | PASS |
+| `docker compose up` health | PASS — `postgres:17` (17.12) healthy on `127.0.0.1:5432` |
+| Test cleanup | PASS — snapshot row counts restored; scratch DB dropped after validation |
+

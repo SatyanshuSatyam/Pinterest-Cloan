@@ -1,75 +1,74 @@
 import express from 'express';
-import { supabase } from '../config/database.js';
+import { queryMaybeOne, queryOne, tryQuery } from '../config/database.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
-import { isMissingSchema, transformPin } from '../utils/pins.js';
+import { PIN_SELECT_COLUMNS, transformPin } from '../utils/pins.js';
 
 const router = express.Router();
 
 const OWNER_SELECT = `
-  *,
-  users!boards_user_id_fkey (
-    id,
-    username,
-    first_name,
-    last_name,
-    avatar_url
-  )
+  b.*,
+  CASE WHEN u.id IS NULL THEN NULL ELSE json_build_object(
+    'id', u.id,
+    'username', u.username,
+    'first_name', u.first_name,
+    'last_name', u.last_name,
+    'avatar_url', u.avatar_url
+  ) END AS users
 `;
 
 const enrichBoards = async (boards) => {
   if (!boards.length) return boards;
 
   const boardIds = boards.map((board) => board.id);
-  const { data: saves, error } = await supabase
-    .from('pin_saves')
-    .select('board_id, pins!pin_saves_pin_id_fkey (image_url)')
-    .in('board_id', boardIds);
+  const { data: rows, error } = await tryQuery(
+    `SELECT s.board_id,
+            COUNT(*)::int AS pins_count,
+            (ARRAY_AGG(p.image_url ORDER BY s.created_at ASC, s.id ASC)
+              FILTER (WHERE p.image_url IS NOT NULL AND p.image_url <> ''))[1] AS cover_url
+     FROM pin_saves s
+     LEFT JOIN pins p ON p.id = s.pin_id
+     WHERE s.board_id = ANY($1::uuid[])
+     GROUP BY s.board_id`,
+    [boardIds]
+  );
 
   if (error) {
-    if (!isMissingSchema(error)) console.error('Board enrichment error:', error.message);
+    console.error('Board enrichment error:', error.message);
     return boards.map((board) => ({ ...board, pins_count: 0, cover_url: null }));
   }
 
-  const counts = new Map();
-  const covers = new Map();
-  for (const save of saves || []) {
-    if (!save.board_id) continue;
-    counts.set(save.board_id, (counts.get(save.board_id) || 0) + 1);
-    if (!covers.has(save.board_id) && save.pins?.image_url) {
-      covers.set(save.board_id, save.pins.image_url);
-    }
-  }
-
-  return boards.map((board) => ({
-    ...board,
-    pins_count: counts.get(board.id) || 0,
-    cover_url: covers.get(board.id) || null,
-  }));
+  const stats = new Map((rows || []).map((row) => [row.board_id, row]));
+  return boards.map((board) => {
+    const row = stats.get(board.id);
+    return {
+      ...board,
+      pins_count: row?.pins_count || 0,
+      cover_url: row?.cover_url || null,
+    };
+  });
 };
 
 // GET /api/boards/user/:userId - boards for a profile
 router.get('/user/:userId', optionalAuth, async (req, res) => {
   try {
-    const { data: user } = await supabase
-      .from('users')
-      .select('id')
-      .eq('id', req.params.userId)
-      .maybeSingle();
+    const { data: user } = await queryMaybeOne('SELECT id FROM users WHERE id = $1', [
+      req.params.userId,
+    ]);
 
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const { data: boards, error } = await supabase
-      .from('boards')
-      .select(OWNER_SELECT)
-      .eq('user_id', req.params.userId)
-      .order('created_at', { ascending: false });
+    const { data: boards, error } = await tryQuery(
+      `SELECT ${OWNER_SELECT}
+       FROM boards b
+       LEFT JOIN users u ON u.id = b.user_id
+       WHERE b.user_id = $1
+       ORDER BY b.created_at DESC`,
+      [req.params.userId]
+    );
 
     if (error) {
-      if (isMissingSchema(error)) {
-        return res.json({ boards: [], enabled: false });
-      }
       console.error('Get boards error:', error.message);
       return res.status(500).json({ message: 'Failed to fetch boards' });
     }
@@ -101,36 +100,31 @@ router.post('/', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: 'Description must be 300 characters or fewer' });
     }
 
-    const { count } = await supabase
-      .from('boards')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', req.user.id);
+    const { data: countData } = await tryQuery(
+      'SELECT COUNT(*)::int AS count FROM boards WHERE user_id = $1',
+      [req.user.id]
+    );
+    const count = countData?.[0]?.count || 0;
 
-    if ((count || 0) >= 100) {
+    if (count >= 100) {
       return res.status(400).json({ message: 'You can create up to 100 boards' });
     }
 
-    const { data: board, error } = await supabase
-      .from('boards')
-      .insert([
-        {
-          user_id: req.user.id,
-          name,
-          description,
-          is_private: isPrivate,
-        },
-      ])
-      .select(OWNER_SELECT)
-      .single();
+    const { data: board, error } = await queryOne(
+      `WITH inserted AS (
+         INSERT INTO boards (user_id, name, description, is_private)
+         VALUES ($1, $2, $3, $4)
+         RETURNING *
+       )
+       SELECT ${OWNER_SELECT}
+       FROM inserted b
+       LEFT JOIN users u ON u.id = b.user_id`,
+      [req.user.id, name, description, isPrivate]
+    );
 
     if (error) {
       if (error.code === '23505') {
         return res.status(400).json({ message: 'You already have a board with that name' });
-      }
-      if (isMissingSchema(error)) {
-        return res.status(503).json({
-          message: 'Boards are not enabled yet. Apply the latest database migration.',
-        });
       }
       console.error('Create board error:', error.message);
       return res.status(500).json({ message: 'Failed to create board' });
@@ -146,18 +140,15 @@ router.post('/', authenticateToken, async (req, res) => {
 // GET /api/boards/:id - board details with its Pins
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
-    const { data: board, error } = await supabase
-      .from('boards')
-      .select(OWNER_SELECT)
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: board, error } = await queryMaybeOne(
+      `SELECT ${OWNER_SELECT}
+       FROM boards b
+       LEFT JOIN users u ON u.id = b.user_id
+       WHERE b.id = $1`,
+      [req.params.id]
+    );
 
     if (error) {
-      if (isMissingSchema(error)) {
-        return res.status(503).json({
-          message: 'Boards are not enabled yet. Apply the latest database migration.',
-        });
-      }
       console.error('Get board error:', error.message);
       return res.status(500).json({ message: 'Failed to fetch board' });
     }
@@ -167,24 +158,15 @@ router.get('/:id', optionalAuth, async (req, res) => {
       return res.status(403).json({ message: 'This board is private' });
     }
 
-    const { data: saves, error: savesError } = await supabase
-      .from('pin_saves')
-      .select(`
-        pins!pin_saves_pin_id_fkey (
-          *,
-          users!pins_user_id_fkey (
-            id,
-            username,
-            first_name,
-            last_name,
-            avatar_url
-          ),
-          pin_likes (user_id),
-          pin_saves (user_id)
-        )
-      `)
-      .eq('board_id', board.id)
-      .order('created_at', { ascending: false });
+    const { data: saves, error: savesError } = await tryQuery(
+      `SELECT ${PIN_SELECT_COLUMNS}
+       FROM pin_saves s
+       LEFT JOIN pins p ON p.id = s.pin_id
+       LEFT JOIN users u ON u.id = p.user_id
+       WHERE s.board_id = $1
+       ORDER BY s.created_at DESC`,
+      [board.id]
+    );
 
     if (savesError) {
       console.error('Get board pins error:', savesError.message);
@@ -192,8 +174,7 @@ router.get('/:id', optionalAuth, async (req, res) => {
     }
 
     const pins = (saves || [])
-      .map((save) => save.pins)
-      .filter(Boolean)
+      .filter((row) => Boolean(row.id))
       .map((pin) => transformPin(pin, req.user?.id));
 
     res.json({
@@ -213,11 +194,10 @@ router.get('/:id', optionalAuth, async (req, res) => {
 // PATCH /api/boards/:id - edit own board
 router.patch('/:id', authenticateToken, async (req, res) => {
   try {
-    const { data: board, error: boardError } = await supabase
-      .from('boards')
-      .select('id, user_id')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: board, error: boardError } = await queryMaybeOne(
+      'SELECT id, user_id FROM boards WHERE id = $1',
+      [req.params.id]
+    );
 
     if (boardError || !board) {
       return res.status(404).json({ message: 'Board not found' });
@@ -250,12 +230,21 @@ router.patch('/:id', authenticateToken, async (req, res) => {
       return res.status(400).json({ message: 'No fields to update' });
     }
 
-    const { data: updated, error } = await supabase
-      .from('boards')
-      .update(updates)
-      .eq('id', req.params.id)
-      .select(OWNER_SELECT)
-      .single();
+    const entries = Object.entries(updates);
+    const setClauses = entries.map(([column], index) => `${column} = $${index + 1}`);
+    const values = entries.map(([, value]) => value);
+    const idPlaceholder = `$${values.length + 1}`;
+
+    const { data: updated, error } = await queryOne(
+      `WITH updated AS (
+         UPDATE boards SET ${setClauses.join(', ')} WHERE id = ${idPlaceholder}
+         RETURNING *
+       )
+       SELECT ${OWNER_SELECT}
+       FROM updated b
+       LEFT JOIN users u ON u.id = b.user_id`,
+      [...values, req.params.id]
+    );
 
     if (error) {
       if (error.code === '23505') {
@@ -276,11 +265,10 @@ router.patch('/:id', authenticateToken, async (req, res) => {
 // DELETE /api/boards/:id - delete own board (Pins stay saved)
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
-    const { data: board, error: boardError } = await supabase
-      .from('boards')
-      .select('id, user_id')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const { data: board, error: boardError } = await queryMaybeOne(
+      'SELECT id, user_id FROM boards WHERE id = $1',
+      [req.params.id]
+    );
 
     if (boardError || !board) {
       return res.status(404).json({ message: 'Board not found' });
@@ -289,7 +277,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Not authorized to delete this board' });
     }
 
-    const { error } = await supabase.from('boards').delete().eq('id', req.params.id);
+    const { error } = await tryQuery('DELETE FROM boards WHERE id = $1', [req.params.id]);
     if (error) {
       console.error('Delete board error:', error.message);
       return res.status(500).json({ message: 'Failed to delete board' });

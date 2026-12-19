@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   },
   "dependencies": {
     "express": "^4.18.2",
@@ -14,7 +15,7 @@
     "multer": "^1.4.5-lts.1",
     "cloudinary": "^1.41.0",
     "dotenv": "^16.3.1",
-    "@supabase/supabase-js": "^2.38.4"
+    "pg": "^8.16.3"
   },
   "devDependencies": {
     "nodemon": "^3.0.2"
