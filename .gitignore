@@ -22,4 +22,14 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Secrets — keep examples tracked, ignore real files
 .env
+.env.*
+!.env.example
+!.env.docker.example
+
+# Local database dumps / backups
+backups/
+*.dump
+*.sql.gz

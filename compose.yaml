@@ -1,0 +1,48 @@
+# Pixlery self-hosted PostgreSQL (Phase 1)
+#
+# Target is Postgres 17 because the live Supabase project runs 17.4 and the
+# migration rule is "same or newer, never older".
+#
+# Start:   docker compose up -d
+# Stop:    docker compose stop
+# Logs:    docker compose logs -f postgres
+#
+# WARNING: never run `docker compose down -v` here. The -v flag deletes the
+# named volume `pixlery_pgdata`, which is the only copy of the database.
+#
+# Secrets live in `.env.docker` (gitignored). Copy `.env.docker.example` and
+# fill it in before the first start.
+
+name: pixlery
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: pixlery-postgres
+    restart: unless-stopped
+    env_file:
+      - .env.docker
+    environment:
+      # Keep timestamps and logs in UTC. All columns are timestamptz, so this
+      # only affects display and session defaults.
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      # Loopback only. A Postgres port bound to 0.0.0.0 is scanned and
+      # attacked within hours.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pixlery_pgdata:/var/lib/postgresql/data
+      # Init scripts run ONLY when the volume is empty. They create the
+      # app_owner/app_user roles. Schema changes always go through migrations.
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  pixlery_pgdata:
+    name: pixlery_pgdata
