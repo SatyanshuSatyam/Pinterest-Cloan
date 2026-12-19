@@ -1,0 +1,114 @@
+# Migration Progress
+
+One branch per phase. Current branch: `migration/phase-1-docker-db`.
+
+## Decisions
+
+| Date | Decision |
+| --- | --- |
+| 2026-12-18 | Docker Engine runs inside the existing WSL Ubuntu distro. |
+| 2026-12-18 | Cloudinary stays as the image host; only Postgres moves. |
+| 2026-12-18 | Migration tool: plain numbered SQL files plus `scripts/migrate.sh` (`psql` + `schema_migrations` checksums). |
+| 2026-12-19 | Supabase live database is **Postgres 17.4**, so the target is pinned **`postgres:17`** (local is 17.12), not 16. Same-or-newer rule. |
+| 2026-12-18 | Roles: `app_owner` (DDL/migrations, owns tables) and `app_user` (DML only). `postgres` is break-glass. |
+| 2026-12-18 | RLS is dropped in the baseline; all 16 live policies are permissive and provided no protection. |
+| 2026-12-19 | Backup destination approved: `C:\Users\satya\PixleryBackups` (`/mnt/c/Users/satya/PixleryBackups`), outside WSL. |
+| 2026-12-19 | Production CORS origin: `CLIENT_URL=https://satyanshusatyam.github.io/Pinterest-Cloan`. |
+| 2026-12-19 | Supabase dashboard drift (storage buckets, cron, webhooks, hand-made objects) remains unknown by user decision. |
+| 2026-12-19 | Backup/restore uses container PG17 tools; host client is 18. |
+
+## Environment
+
+- WSL distro: `Ubuntu 26.04.1 LTS` (systemd enabled; `docker.service` enabled at boot).
+- Docker Engine `29.1.3`, Docker Compose `2.40.3`; user `satyam` in `docker` group.
+- Container image: `postgres:17` (server `17.12`). Host client: `psql`/`pg_dump` 18.7.
+- `.env.docker` holds generated random passwords (gitignored, mode 600, values never printed).
+- `server/.env` was not edited. Only its `SUPABASE_DB_URL` line was read (with user permission).
+
+## Phase 1 — Database in Docker
+
+Status: **complete** (local stack + Supabase preflight/backup/parity).
+
+### Files added
+
+- `compose.yaml` — `postgres:17`, `127.0.0.1:5432:5432`, `restart: unless-stopped`,
+  `pg_isready` healthcheck, `TZ`/`PGTZ` = UTC, named volume, init scripts mount.
+- `docker/initdb/01-roles.sh` — creates `app_owner`/`app_user`, revokes
+  `PUBLIC` access, database ownership, default privileges.
+- `migrations/0001_baseline.sql` — clean schema from both Supabase migrations;
+  RLS enable/policies removed; `pin_saves.board_id` added via `ALTER` last to
+  match live column order; no `BEGIN/COMMIT`.
+- `scripts/migrate.sh` — checksummed `psql` runner; transaction + bookkeeping
+  per file; refuses edited migrations; grants DML to `app_user`.
+- `scripts/backup.sh` — `pg_dump -Fc --schema=public --no-owner --no-privileges`
+  to the Windows backup folder via the PG17 container tools.
+- `scripts/restore.sh` — restores a dump into a **new** DB (never overwrites);
+  skips duplicate `CREATE SCHEMA public`; reapplies grants.
+- `scripts/preflight-supabase.sh` — version, table drift, policies, row counts,
+  and full backup. Reads `SUPABASE_DB_URL` env or only that line from `server/.env`.
+- `.env.docker.example`, `.env.docker` (ignored), `.gitignore`, `AGENTS.md`.
+
+### Supabase preflight (2026-12-19)
+
+- Connection: direct host `db.qrzpifjgjkxaqlhpzjdi.supabase.co` resolves to IPv6
+  only and this network has no IPv6 route. Session pooler used instead:
+  `aws-0-ap-south-1.pooler.supabase.com:5432`, user
+  `postgres.qrzpifjgjkxaqlhpzjdi`, `sslmode=require`.
+- Note on `server/.env`: the stored `SUPABASE_DB_URL` wraps the password in
+  `[` `]` and the password itself contains `@` and brackets. `preflight-supabase.sh`
+  parses the URI into `PG*` variables and strips one outer bracket pair; values
+  are never printed. Consider encoding/fixing the stored URL later.
+- Server version: `17.4` (`server_version_num=170004`).
+- Public tables: exactly `boards, comments, pin_likes, pin_saves, pins,
+  user_follows, users` — **no table drift**.
+- RLS policies live: **16** (all permissive; intentionally not migrated).
+- Row counts: `users=102`, `pins=422`, `pin_likes=184`, `pin_saves=109`,
+  `user_follows=774`, `boards=0`, `comments=0`.
+- Initial backups (custom format, `--schema=public --no-owner --no-privileges`,
+  verified with `pg_restore --list`):
+  - `C:\Users\satya\PixleryBackups\supabase_public_20261219T074121Z.dump` (108K)
+  - `C:\Users\satya\PixleryBackups\supabase_public_20261219T074758Z.dump` (108K)
+
+### Parity vs Supabase (live + local 17.12)
+
+Compared via `information_schema` / catalog queries on both servers:
+
+| Aspect | Result |
+| --- | --- |
+| Columns (name, order, type, nullable, default) | **identical** |
+| Constraints (PK, FK, UNIQUE, CHECK + definitions) | **identical** |
+| Indexes (names + definitions) | **identical** |
+| Triggers (names, timing, events, function) | **identical** |
+| Functions (`update_updated_at_column`, invoker) | **identical** |
+| RLS enabled flags | live `true` (7 tables) → local `false` (intentional) |
+| Policy count | live `16` → local `0` (intentional) |
+| Local-only table | `public.schema_migrations` (runner bookkeeping) |
+
+### Local validation (Postgres 17)
+
+| Check | Result |
+| --- | --- |
+| `docker compose up -d` healthy | PASS (`17.12`) |
+| Baseline applies to empty volume | PASS (`applied=1`) |
+| Re-run is idempotent | PASS (`skipped=1`) |
+| `app_user` DML | PASS |
+| `app_user` DDL (`CREATE TABLE`) | PASS — denied (`permission denied for schema public`) |
+| `app_user` reads `schema_migrations` | PASS — denied |
+| Local backup + restore into fresh DB | PASS — schema + counts identical |
+| Scratch DB cleanup | DONE — validation DBs dropped |
+
+### Notes
+
+- First PG16 attempt exposed `pg_dump` 18 vs PG16 `transaction_timeout`
+  incompatibility; all dump/restore tooling now uses the PG17 container.
+- PG16 volume and container were removed with user approval and rebuilt on
+  `postgres:17` after discovering Supabase 17.4.
+- Scratch validation databases were dropped with user approval.
+
+### Remaining before cutover (later phases)
+
+- Recurring scheduled backup job (daily `scripts/backup.sh`) and off-machine
+  copy — manual backup + restore test is in place, no scheduler configured yet.
+- Keep `JWT_SECRET` identical at cutover.
+- Rotate Supabase keys/DB password after cutover.
+- Phase 2 (data-layer rewrite) has not started; requires plan + approval.
