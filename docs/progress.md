@@ -46,6 +46,9 @@ Status: **complete** (local stack + Supabase preflight/backup/parity).
   skips duplicate `CREATE SCHEMA public`; reapplies grants.
 - `scripts/preflight-supabase.sh` — version, table drift, policies, row counts,
   and full backup. Reads `SUPABASE_DB_URL` env or only that line from `server/.env`.
+- `scripts/backup-daily.sh` — scheduled wrapper: starts Docker if WSL just
+  booted, runs `backup.sh`, appends to `backup.log`. Symlinked in WSL at
+  `/usr/local/bin/pixlery-backup.sh`.
 - `.env.docker.example`, `.env.docker` (ignored), `.gitignore`, `AGENTS.md`.
 
 ### Supabase preflight (2026-12-19)
@@ -105,10 +108,18 @@ Compared via `information_schema` / catalog queries on both servers:
   `postgres:17` after discovering Supabase 17.4.
 - Scratch validation databases were dropped with user approval.
 
+### Scheduled backup
+
+- Windows Task Scheduler task `Pixlery Postgres Daily Backup`, daily at 02:00
+  local time, action `wsl.exe -d Ubuntu -u root -- bash /usr/local/bin/pixlery-backup.sh`.
+- Verified by running the task manually: appends to
+  `C:\Users\satya\PixleryBackups\backup.log` and writes `pixlery_<UTC>.dump`.
+- Dumps stay on the same machine (Windows filesystem, outside WSL). Off-machine
+  copy is still recommended before cutover.
+
 ### Remaining before cutover (later phases)
 
-- Recurring scheduled backup job (daily `scripts/backup.sh`) and off-machine
-  copy — manual backup + restore test is in place, no scheduler configured yet.
+- Off-machine copy of backups.
 - Keep `JWT_SECRET` identical at cutover.
 - Rotate Supabase keys/DB password after cutover.
 - Phase 2 (data-layer rewrite) has not started; requires plan + approval.
