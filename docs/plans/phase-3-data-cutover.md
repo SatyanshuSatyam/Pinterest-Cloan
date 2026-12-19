@@ -1,7 +1,7 @@
 # Phase 3 — Data migration and local cutover
 
 Branch: `migration/phase-3-data-cutover` (from `60478d4`).
-Status: **draft — awaiting approval.** No data, env, or code changes until approved.
+Status: **approved and implemented** (see `docs/progress.md`).
 
 ## 1. Goal and guardrails
 

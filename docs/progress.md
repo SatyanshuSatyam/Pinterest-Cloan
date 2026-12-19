@@ -1,6 +1,6 @@
 # Migration Progress
 
-One branch per phase. Current branch: `migration/phase-2-data-layer`.
+One branch per phase. Current branch: `migration/phase-3-data-cutover`.
 
 ## Decisions
 
@@ -16,6 +16,7 @@ One branch per phase. Current branch: `migration/phase-2-data-layer`.
 | 2026-12-19 | Production CORS origin: `CLIENT_URL=https://satyanshusatyam.github.io/Pinterest-Cloan`. |
 | 2026-12-19 | Supabase dashboard drift (storage buckets, cron, webhooks, hand-made objects) remains unknown by user decision. |
 | 2026-12-19 | Backup/restore uses container PG17 tools; host client is 18. |
+| 2026-12-19 | Phase 3 cutover is local-only (no hosted backend config in repo); old Supabase keys stay in `server/.env` for rollback until rotated/removed later. |
 
 ## Environment
 
@@ -117,11 +118,13 @@ Compared via `information_schema` / catalog queries on both servers:
 - Dumps stay on the same machine (Windows filesystem, outside WSL). Off-machine
   copy is still recommended before cutover.
 
-### Remaining before cutover (later phases)
+### Remaining after local cutover (post-Phase 3)
 
 - Off-machine copy of backups.
-- Keep `JWT_SECRET` identical at cutover.
-- Rotate Supabase keys/DB password after cutover.
+- Rotate Supabase keys/DB password; old keys remain only for rollback.
+- Decide when to remove legacy Supabase lines from `server/.env` and history files.
+- Hosted production deployment, if needed, requires its own approved runbook.
+- Keep `JWT_SECRET` unchanged.
 
 ## Phase 2 — Data layer (`pg`)
 
@@ -176,4 +179,51 @@ Approved plan: `docs/plans/phase-2-data-layer.md`.
 | `npm run lint` | PASS |
 | `docker compose up` health | PASS — `postgres:17` (17.12) healthy on `127.0.0.1:5432` |
 | Test cleanup | PASS — snapshot row counts restored; scratch DB dropped after validation |
+
+## Phase 3 — Data migration and local cutover
+
+Status: **complete** (local-only cutover; no hosted backend changed).
+
+Approved plan: `docs/plans/phase-3-data-cutover.md`.
+
+### Approvals received
+
+- Plan approval including restore into persistent local `pixlery`, programmatic
+  `server/.env` update, read-only live fingerprints, and scratch `pixlery_test`
+  create/drop.
+- Confirmed no live writes to Supabase during cutover.
+- Confirmed Phase 3 is local-only; no hosted production backend.
+
+### Actions and results
+
+- Fresh read-only Supabase preflight: server `17.4`, no table drift, 16 policies;
+  backup `C:\Users\satya\PixleryBackups\supabase_public_20261219T083149Z.dump`
+  (108K, verified with `pg_restore --list`).
+- Read-only live per-table fingerprints captured (counts + MD5 of ordered rows,
+  UTC) — only digests printed, no secrets/row contents.
+- Restored `--data-only --disable-triggers --single-transaction --exit-on-error`
+  into empty persistent `pixlery` (baseline schema + `schema_migrations` intact).
+- Post-load verification:
+  - counts match snapshot: `users=102, pins=422, pin_likes=184, pin_saves=109,
+    user_follows=774, boards=0, comments=0`;
+  - all seven local table fingerprints equal live Supabase digests;
+  - zero orphan FK rows across all relationships;
+  - all four `updated_at` triggers present and enabled;
+  - `scripts/migrate.sh` idempotent: `applied=0 skipped=1`.
+- `server/.env` updated programmatically: added
+  `DATABASE_URL` for `app_user` on `127.0.0.1:5432/pixlery`; `JWT_SECRET`,
+  Cloudinary credentials, and 4 existing Supabase lines preserved (values never
+  printed; `.env` remains gitignored).
+- Read-only API smoke against restored `pixlery`: 45 assertions passed both via
+  temporary env override and via `server/.env` (health, feed/filter/search,
+  detail/related/comments, users, boards, auth/me, saved, 401/403/404 edge cases;
+  DB count parity for likes/saves/comments).
+- Post-restore local backup verified:
+  `C:\Users\satya\PixleryBackups\pixlery_20261219T083721Z.dump` (104K,
+  `pg_restore --list` pass).
+- Regression: scratch `pixlery_test` recreated from baseline + final snapshot,
+  `node --test` passed 10, 1 skipped (SIGTERM on Windows), scratch DB dropped.
+- `npm run lint`, `npm run build`, `bash -n` on scripts all pass.
+- `docker compose up -d` / `docker compose ps`: `pixlery-postgres` healthy on
+  `127.0.0.1:5432`; persistent `pixlery` counts unchanged after smoke/tests.
 
