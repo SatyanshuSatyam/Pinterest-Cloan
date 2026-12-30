@@ -288,3 +288,47 @@ Approved plan: `docs/plans/phase-4-cleanup.md` (plan commit `e446326`).
 - Final integration: `MigrationToJustPostgress` fast-forwarded to include all
   Phase 1–4 commits and pushed to `origin`.
 
+## Production deployment — Vercel + Render + Neon + Cloudinary
+
+Status: **live** (2026-12-30).
+
+### Endpoints
+
+| Component | Provider | Details |
+| --- | --- | --- |
+| Frontend | Vercel (Hobby) | `https://pixlery.vercel.app` (project `pixlery`, production alias) |
+| API | Render (Free, Singapore) | `https://pixlery-api.onrender.com` (service `pixlery-api`, health `/api/health`) |
+| Database | Neon (Free, Singapore) | Project `falling-recipe-88641009`, PostgreSQL 17.12, database `pixlery` |
+| Images | Cloudinary | Existing cloud `daypygqgw`; keys stored in Render env only |
+
+### Configuration
+
+- Render service built from `MigrationToJustPostgress` (`server/` root,
+  `npm install` / `npm start`). Env vars set directly on Render:
+  `DATABASE_URL` (pooled `app_user`), `PGSSLMODE=require`, `PG_POOL_MAX=5`,
+  `NODE_ENV=production`, generated `JWT_SECRET`, `CLIENT_URL` (Vercel
+  production URL), and the three `CLOUDINARY_*` credentials. Secret values
+  were never printed or committed.
+- Neon baseline migration applied as `app_owner` via `scripts/migrate.sh`;
+  local data restored (`users=102, pins=422, pin_likes=184, pin_saves=109,
+  user_follows=774, boards=0, comments=0`). Runtime uses pooled DML-only
+  `app_user`; DDL and `schema_migrations` remain denied.
+- Frontend deployed with `VITE_API_URL=https://pixlery-api.onrender.com/api`
+  and `vercel.json` SPA rewrite to `index.html`.
+- Added missing `multer-storage-cloudinary` to `server/package.json` (it was
+  previously only a root dependency). The first Render deploy failed with
+  `ERR_MODULE_NOT_FOUND`; commit `0d06877` fixed it and the service is live.
+
+### Verification
+
+- `GET /api/health` → 200; CORS allows `https://pixlery.vercel.app` and omits
+  the header for unknown origins; preflight returns 204.
+- Feed endpoint reads restored Neon data (`pins=2` sample, `hasMore=true`).
+- End-to-end API check passed: signup, login, authenticated `/me`, multipart
+  image upload to Cloudinary (`res.cloudinary.com`), pin creation, pin delete
+  with Cloudinary cleanup. Test user removed afterward; data counts restored.
+- Vercel `/` and `/login` serve the built SPA; generated JS bundle contains
+  `pixlery-api.onrender.com`.
+- Note: Render Free spins down after 15 minutes idle, so the first request
+  after idle may take ~30–50 s to wake; Neon Free scales to zero when idle.
+
