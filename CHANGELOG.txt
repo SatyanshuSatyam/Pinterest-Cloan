@@ -1,0 +1,274 @@
+PIXLERY - CHANGE LOG
+====================
+
+Last updated: 2026-12-30
+Branch: MigrationToJustPostgress
+Repository: https://github.com/SatyanshuSatyam/Pinterest-Cloan
+Latest deployment commit at time of writing: 18460b7
+Live site: https://pixlery.vercel.app
+Live API:  https://pixlery-api.onrender.com
+
+This file is a plain-English history of what changed in the project. Detailed
+migration evidence is also in docs/progress.md. Deployment and recovery
+information is in DEPLOYMENT_INFO.txt.
+
+
+1. ORIGINAL APPLICATION (before the PostgreSQL migration)
+---------------------------------------------------------
+- React 18 + Vite + TypeScript + Tailwind frontend in src/.
+- Express REST API in server/ with JWT/bcrypt authentication.
+- Original database/auth layer used Supabase (@supabase/supabase-js).
+- Cloudinary + Multer handled image uploads.
+- The app supported pins, likes, saves, boards, comments, follows, search,
+  profiles, feed filters, and pin detail pages.
+- Original Supabase migration files were the source of the new baseline
+  schema. They were later removed from the working tree in Phase 4 but remain
+  available in Git history.
+
+
+2. PHASE 1 - DOCKERIZED POSTGRESQL 17 + MIGRATION TOOLING (2026-12-18/19)
+---------------------------------------------------------------------------
+Goal: replace Supabase's hosted database with PostgreSQL 17 running in Docker,
+using the same schema and data.
+
+Added:
+- compose.yaml
+  - PostgreSQL 17 service (matches/upgrades the original live Postgres 17.4).
+  - Named volume for persistent data.
+  - Port bound to loopback only: 127.0.0.1:5432.
+  - Healthcheck and restart policy.
+- docker/initdb/01-roles.sh
+  - Creates app_owner (owns schema/tables, runs migrations/DDL).
+  - Creates app_user (runtime Express role, DML only).
+  - Revokes public schema access from PUBLIC and sets default privileges.
+- migrations/0001_baseline.sql
+  - Clean baseline of all 7 tables, constraints, indexes, triggers, and the
+    updated_at function.
+  - RLS removed intentionally: the original 16 Supabase policies were all
+    permissive (USING true / WITH CHECK true) and provided no protection.
+  - pin_saves.board_id placed to match live column order.
+- scripts/migrate.sh
+  - psql migration runner with checksum tracking in schema_migrations.
+  - Refuses to run if an already-applied migration file was edited.
+  - Applies each migration transactionally and grants DML to app_user.
+- scripts/backup.sh
+  - pg_dump custom-format backup to C:\Users\satya\PixleryBackups.
+  - Uses Postgres 17 container tools (host client was 18 and incompatible
+    with some older-server behavior).
+- scripts/restore.sh
+  - Restores into a NEW database only (never overwrites an existing one).
+- scripts/backup-daily.sh
+  - Scheduled backup wrapper; linked into WSL at /usr/local/bin/pixlery-backup.sh.
+- .env.docker.example, .gitignore, AGENTS.md, docs/progress.md.
+- Windows Task Scheduler task "Pixlery Postgres Daily Backup" (daily 02:00).
+
+Important result:
+- Supabase live data was backed up and restored into local Docker Postgres.
+- Verified row counts:
+  users=102, pins=422, pin_likes=184, pin_saves=109, user_follows=774,
+  boards=0, comments=0.
+- Schema parity with Supabase verified (columns, constraints, indexes,
+  triggers, functions). RLS/policies intentionally not migrated.
+- app_user can INSERT/UPDATE/DELETE but cannot run DDL or read
+  schema_migrations.
+- The initial Postgres 16 attempt was discarded and rebuilt on postgres:17
+  after discovering Supabase was already on 17.4.
+
+
+3. PHASE 2 - APPLICATION DATA LAYER MOVED FROM SUPABASE TO PG (2026-12-19)
+---------------------------------------------------------------------------
+Goal: replace @supabase/supabase-js with the pg driver without changing any
+/api route path or response shape.
+
+Changed:
+- server/config/database.js
+  - pg.Pool using DATABASE_URL, optional PGSSLMODE and PG_POOL_MAX.
+  - tryQuery, queryOne, queryMaybeOne, withTransaction, closePool helpers.
+  - Timestamp parser keeps PostgREST-style ISO timestamps with +00:00.
+- server/utils/pins.js
+  - Shared pin SELECT columns, pin transforms, comment counts, default-board
+    creation, and removal of old Supabase schema-fallback logic.
+- server/middleware/auth.js
+  - Explicit safe user column list (no password_hash).
+- server/routes/auth.js
+  - Parameterized SQL for signup/login/me/check-username; unique violation
+    handling; response shapes preserved.
+- server/routes/users.js
+  - Parameterized profile, search, follow, and save queries; transactions and
+    ON CONFLICT handling; escaped ILIKE search patterns.
+- server/routes/boards.js
+  - Parameterized board CRUD; preserved owner and pins_count/cover_url shapes.
+- server/routes/pins.js
+  - Parameterized feed/search/filter/detail/related/comments queries,
+    transactional like/save/board operations, Cloudinary cleanup preserved.
+- server/server.js
+  - Graceful SIGINT/SIGTERM shutdown closing HTTP server and database pool.
+- server/package.json and server/package-lock.json
+  - Added pg; removed @supabase/supabase-js; added node --test script.
+- server/test/api.test.js
+  - Integration suite against a real server and scratch test DB.
+- server/.env.example, readme.md, scripts/restore.sh updated.
+
+Validation:
+- 43/43 read-only parity fixtures deep-equal to old Supabase responses.
+- Integration tests: 10 passed, 1 skipped (POSIX SIGTERM test skipped on
+  Windows).
+- Lint and build passed.
+- No /api route paths or response shapes changed.
+
+
+4. PHASE 3 - DATA MIGRATION AND LOCAL CUTOVER (2026-12-19)
+---------------------------------------------------------
+- Fresh Supabase backup + schema preflight before cutover.
+- Data restored into local Docker Postgres "pixlery" database.
+- Verified full row counts, table fingerprints, zero orphan foreign keys, all
+  updated_at triggers, and idempotent scripts/migrate.sh (applied=0 skipped=1).
+- server/.env was updated programmatically to point at local Docker Postgres
+  as app_user. Existing JWT secret and Cloudinary credentials were preserved.
+- 45 API smoke assertions passed on the restored local database.
+- Scratch restore test passed and scratch database was removed.
+- Local Postgres is still available for offline/local development, but the
+  production website now uses Neon (see deployment section and Phase 5).
+
+
+5. PHASE 4 - LEGACY SUPABASE CLEANUP AND RESTORE DRILL (2026-12-19)
+-------------------------------------------------------------------
+Removed legacy tracked files (still in Git history):
+- scripts/preflight-supabase.sh
+- supabase/migrations/20250802112036_silver_rice.sql
+- supabase/migrations/20251218000000_boards_comments.sql
+
+Other cleanup:
+- Removed 4 active Supabase variables from local server/.env programmatically
+  (NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL). Values never printed.
+- Preserved DATABASE_URL, JWT_SECRET, and Cloudinary keys in server/.env.
+- Restore drill into scratch DB: counts/fingerprints matched, DML allowed for
+  app_user, DDL and schema_migrations denied, 45 API smoke checks passed,
+  scratch DB dropped.
+- Updated readme.md, scripts/restore.sh, compose.yaml comments.
+- No changes to src/, server/ routes, or migrations/0001_baseline.sql in this
+  cleanup.
+
+Note: external cleanup of the old Supabase project/keys is a manual follow-up
+outside this repository. Old Supabase credentials should be revoked/deleted
+in the Supabase dashboard if not already done.
+
+
+6. PHASE 5 - PRODUCTION DEPLOYMENT (2026-12-30)
+-----------------------------------------------
+Goal: deploy the migrated app using free hosted services while keeping
+Cloudinary for images.
+
+6.1 Neon PostgreSQL 17 (production database)
+- Created Neon project "pixlery":
+  project id: falling-recipe-88641009
+  region: aws-ap-southeast-1 (Singapore)
+  PostgreSQL version: 17.12
+  database: pixlery
+- Created roles:
+  - app_owner: owns schema/tables, used only for migrations/DDL.
+  - app_user: runtime role with DML only; DDL and schema_migrations denied.
+- Applied migrations/0001_baseline.sql as app_owner using scripts/migrate.sh.
+- Restored the existing local data into Neon as app_owner:
+  users=102, pins=422, pin_likes=184, pin_saves=109, user_follows=774,
+  boards=0, comments=0.
+- Runtime uses Neon's pooled connection URL for app_user.
+- Secret connection strings are NOT stored in this repository. Retrieve them
+  from the Neon console if needed; copies also exist in the temporary local
+  deployment folder described in DEPLOYMENT_INFO.txt.
+
+6.2 Render API service
+- Created Render web service "pixlery-api":
+  service id: srv-dcqjh20ae00c7386c1ag
+  region: Singapore, plan: free
+  repository: https://github.com/SatyanshuSatyam/Pinterest-Cloan
+  branch: MigrationToJustPostgress
+  root directory: server
+  build command: npm install
+  start command: npm start
+  health check path: /api/health
+  URL: https://pixlery-api.onrender.com
+- Environment variables configured on Render (values not in repo):
+  DATABASE_URL (Neon pooled app_user URL), PGSSLMODE=require, PG_POOL_MAX=5,
+  NODE_ENV=production, JWT_SECRET (new random secret), CLIENT_URL=
+  https://pixlery.vercel.app, CLOUDINARY_CLOUD_NAME=daypygqgw,
+  CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET.
+- First Render deploy failed with ERR_MODULE_NOT_FOUND because
+  server/middleware/upload.js imports multer-storage-cloudinary, which was only
+  listed in the root package.json, not server/package.json.
+  Fix (commit 0d06877): added multer-storage-cloudinary to server/package.json
+  and updated server/package-lock.json. Redeploy succeeded.
+- Later redeploy loaded final env vars (CLIENT_URL + corrected Cloudinary
+  config).
+
+6.3 Vercel frontend
+- Created Vercel project "pixlery" under team satyanshu2801-gmailcoms-projects.
+- Production URL: https://pixlery.vercel.app
+- Deployed with VITE_API_URL=https://pixlery-api.onrender.com/api.
+- Added vercel.json with SPA rewrite so client-side routes such as /login,
+  /explore, /pin/:id return index.html instead of 404 on refresh.
+- Added VITE_API_URL to the Vercel project's Production and Preview
+  environment variables (2026-12-30) so future CLI deploys do not need the
+  --build-env flag.
+- Current Vercel project is NOT connected to GitHub; frontend deploys are
+  currently manual via Vercel CLI. See DEPLOYMENT_INFO.txt for redeploy steps.
+
+6.4 Cloudinary
+- Kept the existing Cloudinary cloud "daypygqgw" so existing image URLs keep
+  working.
+- Verified credentials with a real image upload through the deployed API.
+- Note: during setup, a wrong cloud name was initially pasted into the local
+  credential file; Render's CLOUDINARY_CLOUD_NAME was corrected to daypygqgw
+  and verified with a Cloudinary ping and upload test.
+
+6.5 Verification performed after deployment
+- GET https://pixlery-api.onrender.com/api/health -> HTTP 200.
+- CORS: Origin https://pixlery.vercel.app gets matching
+  Access-Control-Allow-Origin; unknown origins do not; preflight returns 204.
+- Public feed reads Neon data (sample query returned pins + hasMore=true).
+- Full API flow passed: signup -> login -> /auth/me -> multipart image upload
+  to Cloudinary -> create pin -> delete pin with Cloudinary cleanup.
+- Verification test user was removed afterward; Neon row counts returned to
+  users=102, pins=422, pin_likes=184, pin_saves=109, user_follows=774.
+- Vercel / and /login return HTTP 200; built JS bundle contains
+  pixlery-api.onrender.com.
+- Local server dependency `multer-storage-cloudinary` was added to
+  server/package.json; package lock updated.
+- docs/progress.md updated with production deployment section.
+- Added CHANGELOG.txt (this file) and DEPLOYMENT_INFO.txt at project root.
+
+6.6 Deployment commits
+- 0d06877 chore(deploy): add Vercel SPA config and server cloudinary storage
+  dependency
+  Files: vercel.json, server/package.json, server/package-lock.json
+- 18460b7 docs(progress): record Vercel, Render, Neon, Cloudinary deployment
+  File: docs/progress.md
+- Next commit adds CHANGELOG.txt and DEPLOYMENT_INFO.txt (these files).
+
+
+7. THINGS INTENTIONALLY NOT CHANGED
+-----------------------------------
+- src/ frontend source was not modified during migration/deployment.
+- All existing /api routes and response shapes were preserved.
+- Applied migration migrations/0001_baseline.sql was never edited.
+- Local Docker Postgres setup and scripts remain available for local use.
+- Existing Cloudinary image URLs remain valid.
+- No secrets are stored in tracked repository files.
+
+
+8. KNOWN CAVEATS / FOLLOW-UPS
+-----------------------------
+- Render Free spins down after 15 minutes of inactivity; first request after
+  idle can take about 30-50 seconds. Neon Free also suspends idle compute, so
+  the first database query after idle may be slightly slower.
+- Local scheduled backup produced a 0-byte dump on 2026-12-28 and its log ends
+  mid-run; investigate the Windows scheduled task/backup script. Also remember
+  that the local backup task backs up the LOCAL Docker DB, not the production
+  Neon database. A separate Neon backup/export routine is recommended.
+- Old Supabase project/credentials should be deleted/rotated externally if that
+  has not been done yet.
+- Vercel frontend is currently manually deployed (not Git-connected). See
+  DEPLOYMENT_INFO.txt for the exact redeploy command.
+- No external uptime/keepalive monitor is configured, so Render can sleep when
+  idle.

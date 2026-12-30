@@ -331,4 +331,8 @@ Status: **live** (2026-12-30).
   `pixlery-api.onrender.com`.
 - Note: Render Free spins down after 15 minutes idle, so the first request
   after idle may take ~30–50 s to wake; Neon Free scales to zero when idle.
+- Added project-root operational docs: `CHANGELOG.txt` (full change history)
+  and `DEPLOYMENT_INFO.txt` (live URLs, configuration, backups, troubleshooting,
+  and status checklist). Vercel `VITE_API_URL` is also stored in project
+  Production/Preview env; Vercel is not Git-connected.
 

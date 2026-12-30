@@ -1,0 +1,382 @@
+PIXLERY - DEPLOYMENT, OPERATIONS & STATUS GUIDE
+================================================
+
+Last verified: 2026-12-30
+Repository: https://github.com/SatyanshuSatyam/Pinterest-Cloan
+Deployed branch: MigrationToJustPostgress
+Latest code deployment commit: 0d06877 (docs commit: 18460b7)
+
+Keep this file at the project root. Read this first if the site breaks or if
+you return to the project after a long time. Secrets/passwords are NOT stored
+in this file or anywhere in the tracked repository.
+
+
+1. CURRENT STATUS - LIVE
+------------------------
+Your site is live:
+
+https://pixlery.vercel.app
+
+Deployed and verified:
+
+- Frontend: Vercel - https://pixlery.vercel.app
+- API: Render - https://pixlery-api.onrender.com
+- Database: Neon PostgreSQL 17 with your existing data restored
+- Images: Cloudinary uploads working
+- Verified signup, login, feed, image upload, pin creation/deletion, CORS, and
+  database connectivity. Progress docs were also committed and pushed.
+
+Last verification results (2026-12-30):
+- Frontend / and /login: HTTP 200
+- API /api/health: HTTP 200, returns {"message":"Pixlery API is running!"}
+- CORS allowed origin: https://pixlery.vercel.app
+- Public feed: reads restored Neon data
+- End-to-end API test: signup, login, /auth/me, image upload to Cloudinary,
+  pin create, pin delete (and Cloudinary cleanup) all passed
+- Test user was deleted after verification.
+
+
+2. QUICK HEALTH CHECK (RUN THESE FIRST)
+---------------------------------------
+Open in browser:
+- https://pixlery.vercel.app
+- https://pixlery-api.onrender.com/api/health
+- https://pixlery-api.onrender.com/api/pins?limit=1
+
+Expected:
+- Frontend loads the Pixlery home page and /login works.
+- /api/health shows: {"message":"Pixlery API is running!"}
+- /api/pins?limit=1 shows JSON with a "pins" array.
+
+Command line (Windows PowerShell/CMD or WSL):
+  curl -i https://pixlery.vercel.app/
+  curl -i https://pixlery-api.onrender.com/api/health
+  curl -i "https://pixlery-api.onrender.com/api/pins?limit=1"
+  curl -i -H "Origin: https://pixlery.vercel.app" https://pixlery-api.onrender.com/api/health
+
+CORS header should include:
+  access-control-allow-origin: https://pixlery.vercel.app
+
+IMPORTANT: On Render Free, the API sleeps after 15 minutes idle. The first
+request after sleep can take 30-50 seconds. If it times out once, retry after
+waiting. Neon Free also suspends idle compute, so the first database query can
+be a little slower.
+
+
+3. WHAT RUNS WHERE
+------------------
+FRONTEND - Vercel (Hobby/Free)
+  Live URL:        https://pixlery.vercel.app
+  Vercel project:  pixlery
+  Project ID:      prj_3J8SjORGOWMwcVRGtgtIqhAOJdxn
+  Team/scope:      satyanshu2801-gmailcoms-projects
+  Dashboard:       https://vercel.com/satyanshu2801-gmailcoms-projects/pixlery
+  Framework:       Vite (build: npm run build; output: dist)
+  API URL baked into build: https://pixlery-api.onrender.com/api
+  SPA routing:     vercel.json rewrites all paths to /index.html
+  Git connected:   NO - currently deployed with Vercel CLI; pushes do not
+                   automatically update the frontend.
+
+BACKEND API - Render (Free plan, Singapore)
+  Live URL:        https://pixlery-api.onrender.com
+  Health URL:      https://pixlery-api.onrender.com/api/health
+  Service name:    pixlery-api
+  Service ID:      srv-dcqjh20ae00c7386c1ag
+  Dashboard:       https://dashboard.render.com/web/srv-dcqjh20ae00c7386c1ag
+  Repo/branch:     SatyanshuSatyam/Pinterest-Cloan @ MigrationToJustPostgress
+  Root directory:  server
+  Build command:   npm install
+  Start command:   npm start
+  Health path:     /api/health
+  Auto deploy:     Yes, for changes under server/ on the deployed branch.
+  Account email:   satyanshu2801@gmail.com (workspace "My Workspace")
+
+DATABASE - Neon (Free plan, Singapore)
+  Provider:        Neon PostgreSQL 17.12
+  Project name:    pixlery
+  Project ID:      falling-recipe-88641009
+  Region:          aws-ap-southeast-1 (Singapore)
+  Database:        pixlery
+  Roles:
+    app_owner     owns tables/schema; used only for migrations/DDL.
+    app_user      runtime Express role; SELECT/INSERT/UPDATE/DELETE only.
+  Dashboard:       https://console.neon.tech/app/projects/falling-recipe-88641009
+  Runtime uses:    pooled app_user connection string in Render's DATABASE_URL
+  Neon account:    satyanshu2801 (satyanshu2801@gmail.com)
+
+IMAGES - Cloudinary
+  Provider:        Cloudinary (existing account, image uploads)
+  Cloud name:      daypygqgw
+  Dashboard:       https://console.cloudinary.com
+  Upload folder:   pinterest-clone
+  Credentials:     stored ONLY in Render environment variables:
+                   CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY,
+                   CLOUDINARY_API_SECRET.
+  Existing image URLs on res.cloudinary.com/daypygqgw remain public.
+
+SOURCE CODE - GitHub
+  Repo:            https://github.com/SatyanshuSatyam/Pinterest-Cloan
+  Deployed branch: MigrationToJustPostgress
+  Local folder:    C:\Users\satya\Downloads\webDev Project\Pinterest Clone project
+
+LOCAL DEVELOPMENT / FALLBACK - Docker Postgres (not production)
+  compose.yaml runs postgres:17 in WSL on 127.0.0.1:5432.
+  Local data snapshot still has the original 102 users / 422 pins.
+  Local files: server/.env, .env.docker (both gitignored).
+  Production and local databases are SEPARATE after deployment. New signups
+  and pins on the live site go to Neon, not to the local Docker database.
+
+
+4. ENVIRONMENT VARIABLES
+------------------------
+RENDER (production API) - values are secret and exist only in Render dashboard:
+  DATABASE_URL               Neon pooled app_user connection string (sslmode=require)
+  PGSSLMODE                  require
+  PG_POOL_MAX                5
+  NODE_ENV                   production
+  JWT_SECRET                 long random secret generated for production
+  CLIENT_URL                 https://pixlery.vercel.app
+  CLOUDINARY_CLOUD_NAME      daypygqgw
+  CLOUDINARY_API_KEY         (secret, in Render only)
+  CLOUDINARY_API_SECRET      (secret, in Render only)
+
+VERCEL (production frontend build variable):
+  VITE_API_URL               https://pixlery-api.onrender.com/api
+  Stored in Vercel project env for Production and Preview (added 2026-12-30).
+  VITE_* variables are public in the built frontend bundle; do not put secrets
+  in them.
+
+LOCAL DEVELOPMENT (never commit these files):
+  server/.env                Local DATABASE_URL, local JWT secret, Cloudinary keys
+  .env.docker                Local Docker role passwords
+  .env.docker.example        Safe placeholder template
+
+Secret storage / recovery:
+- Production API secrets: Render dashboard -> pixlery-api -> Environment.
+- Database credentials: Neon console -> project pixlery -> Connect / Roles.
+  Passwords can be reset in Neon if lost; then update Render DATABASE_URL.
+- Cloudinary keys: Cloudinary console -> Settings/API Keys. If regenerated,
+  update the three CLOUDINARY_* values in Render and redeploy.
+- Temporary setup copies/scripts from the original deployment session may
+  still exist under:
+    C:\Users\satya\AppData\Local\Temp\opencode\pixlery-deploy
+    C:\Users\satya\AppData\Local\Temp\opencode\render-linux
+  WARNING: Windows temp folders can be cleared at any time. They contain
+  connection strings/passwords, so treat them as sensitive and temporary.
+  Provider dashboards above are the reliable source of truth.
+
+
+5. HOW TO DEPLOY UPDATES
+------------------------
+A) BACKEND (Render)
+   1. Edit code under server/ only as needed.
+   2. Run checks locally if possible.
+   3. Commit and push to branch MigrationToJustPostgress:
+        git add <files>
+        git commit -m "your message"
+        git push origin MigrationToJustPostgress
+   4. Render auto-deploys commits that touch server/ (the configured root).
+      Watch the deploy at:
+        https://dashboard.render.com/web/srv-dcqjh20ae00c7386c1ag
+   5. Verify:
+        curl https://pixlery-api.onrender.com/api/health
+        curl "https://pixlery-api.onrender.com/api/pins?limit=1"
+   If auto-deploy did not run, use Render dashboard -> Manual Deploy, or
+   with Render CLI in WSL:
+        /mnt/c/Users/satya/AppData/Local/Temp/opencode/render-linux/cli_v2.46.1 \
+          deploys create srv-dcqjh20ae00c7386c1ag --confirm --wait
+
+   Changing env vars on Render:
+   - Use Render dashboard -> Environment -> edit/add -> Save.
+   - If the running service does not restart automatically, click Manual Deploy
+     (or use API/CLI) so the new env values are loaded.
+
+B) FRONTEND (Vercel)
+   Vercel is NOT connected to GitHub, so a Git push alone does not update it.
+   From the project root after frontend changes:
+        npx --yes vercel@latest deploy --project pixlery --prod --yes
+   VITE_API_URL is now stored in Vercel Production/Preview env, so you do NOT
+   need --build-env. (If it were missing, pass
+   --build-env VITE_API_URL=https://pixlery-api.onrender.com/api.)
+   Then verify:
+        curl -I https://pixlery.vercel.app/
+        curl -I https://pixlery.vercel.app/login
+   To enable automatic frontend deploys later, connect the GitHub repo/branch
+   from Vercel dashboard -> pixlery -> Settings -> Git.
+
+C) DATABASE MIGRATIONS (Neon)
+   - NEVER edit an applied migration (migrations/0001_baseline.sql is applied).
+   - Add a new numbered file, e.g. migrations/0002_description.sql.
+   - Apply as app_owner via scripts/migrate.sh from WSL:
+       cd "/mnt/c/Users/satya/Downloads/webDev Project/Pinterest Clone project"
+       DATABASE_URL="<Neon app_owner connection string>" APP_USER=app_user \
+         bash scripts/migrate.sh
+   - Get the app_owner connection string from Neon console; never commit it.
+   - scripts/migrate.sh checks checksums and refuses edited applied files.
+   - After migration, verify API health and key endpoints.
+
+D) LOCAL DEVELOPMENT (optional)
+   In WSL:
+       cd "/mnt/c/Users/satya/Downloads/webDev Project/Pinterest Clone project"
+       docker compose up -d
+       docker compose ps
+   Backend: cd server && npm run dev
+   Frontend: npm run dev
+   Local DB uses the Docker container pixlery-postgres (127.0.0.1:5432).
+
+
+6. IF SOMETHING BREAKS - DIAGNOSIS BY SYMPTOM
+---------------------------------------------
+Symptom: Frontend URL does not load / shows Vercel error.
+  Check:
+  - https://vercel.com/satyanshu2801-gmailcoms-projects/pixlery (Deployments)
+  - Is the latest Production deployment READY and aliased to pixlery.vercel.app?
+  - Redeploy from project root:
+      npx --yes vercel@latest deploy --project pixlery --prod --yes
+  - Check build logs for missing dependencies or env variable problems.
+  - Vercel CLI login check: npx --yes vercel@latest whoami
+
+Symptom: Page loads but pins/feed/login fail (network/API error).
+  Check:
+  - curl -i https://pixlery-api.onrender.com/api/health
+  - If first request after idle: wait 30-50 seconds and retry (Render cold start).
+  - Render dashboard -> pixlery-api -> Logs / Events:
+      https://dashboard.render.com/web/srv-dcqjh20ae00c7386c1ag
+  - Confirm service is Live (not suspended/failed build) and env vars exist.
+  - Browser DevTools Network tab: check failed request URL. It should go to
+    pixlery-api.onrender.com/api, not localhost. If it goes to localhost or an
+    old URL, VITE_API_URL was missing at build time: confirm Vercel env
+    VITE_API_URL and redeploy.
+
+Symptom: Browser console shows CORS error.
+  - Render env CLIENT_URL must exactly equal the frontend origin:
+      https://pixlery.vercel.app
+    (comma-separated list is supported; no trailing slash).
+  - If you add a custom domain, add that origin to CLIENT_URL too and redeploy
+    the API.
+  - Verify preflight:
+      curl -i -X OPTIONS https://pixlery-api.onrender.com/api/auth/login \
+        -H "Origin: https://pixlery.vercel.app" \
+        -H "Access-Control-Request-Method: POST" \
+        -H "Access-Control-Request-Headers: content-type"
+
+Symptom: API returns 500 / "Failed to ..." / database errors.
+  Check:
+  - Render logs (dashboard -> Logs).
+  - Neon dashboard: project pixlery, branch, compute status; check usage/limits.
+  - Test directly:
+      curl "https://pixlery-api.onrender.com/api/pins?limit=1"
+  - Confirm Render DATABASE_URL is the Neon pooled app_user URL, with
+    PGSSLMODE=require. Password may have been reset in Neon; if so update
+    DATABASE_URL and redeploy.
+  - In Neon SQL editor verify tables/data, e.g.:
+      SELECT count(*) FROM users;
+      SELECT count(*) FROM pins;
+    Baseline restored: users=102, pins=422, pin_likes=184, pin_saves=109,
+    user_follows=774, boards=0, comments=0 (plus any new production activity).
+  - Check app_user permissions: DML should work; DDL and schema_migrations
+    should be denied. Do not switch runtime to app_owner.
+
+Symptom: Login fails for all users or tokens are rejected.
+  - Confirm JWT_SECRET is set on Render (do not print it).
+  - If JWT_SECRET was changed, all previously logged-in sessions become
+    invalid; users must log in again.
+  - Confirm Neon reachable and user row exists.
+  - Password hashing uses bcryptjs; existing password hashes restored as-is.
+
+Symptom: Image upload fails / pin creation fails at upload step.
+  - Render env must contain all three Cloudinary vars:
+      CLOUDINARY_CLOUD_NAME=daypygqgw
+      CLOUDINARY_API_KEY=<key>
+      CLOUDINARY_API_SECRET=<secret>
+  - Check Render logs for "Cloudinary" errors.
+  - Check Cloudinary dashboard: account active, usage/limits not exceeded,
+    API key/secret match the daypygqgw cloud. Regenerate/add new keys in
+    Cloudinary if needed, then update Render env and redeploy.
+  - Earlier failure mode fixed: a wrong 50-character cloud name produced
+    "cloud_name mismatch"; correct cloud name is daypygqgw.
+  - Upload limits: images only, max 5MB; stored in folder pinterest-clone.
+
+Symptom: Refreshing /login, /pin/:id, /explore etc. gives Vercel 404.
+  - vercel.json SPA rewrite must exist and be part of the deployed build:
+      {"rewrites":[{"source":"/(.*)","destination":"/index.html"}]}
+  - Redeploy the frontend.
+
+Symptom: Render build fails.
+  - Open Render dashboard -> pixlery-api -> Events/Logs for the failed build.
+  - Check root directory "server", branch "MigrationToJustPostgress", build
+    "npm install", start "npm start".
+  - Any package imported by server code must be in server/package.json (not
+    only root package.json). This exact issue caused the first deploy to fail
+    with ERR_MODULE_NOT_FOUND for multer-storage-cloudinary; fixed in commit
+    0d06877.
+  - Ensure Node runtime is supported (current project uses modern Node/pg).
+
+Symptom: Production data missing or looks old.
+  - Verify you are looking at Neon project falling-recipe-88641009 (database
+    pixlery), not the local Docker DB. Local Docker is a separate snapshot.
+  - Check Neon branch (default main/production branch used by connection
+    string) and Neon restore/history features.
+  - For local data, WSL Docker container:
+      wsl docker ps
+      wsl docker exec pixlery-postgres psql -U postgres -d pixlery -c \
+        "select count(*) from users;"
+
+
+7. BACKUPS
+----------
+PRODUCTION (Neon):
+  - No automated off-site/export backup of Neon has been configured yet.
+  - Neon offers project history/branching in its dashboard; check your plan's
+    restore window.
+  - Recommended: periodically export a dump using PostgreSQL 17 client tools
+    (for example via the postgres:17 Docker image) to a safe place outside
+    this machine/Neon, then test restore into a scratch database.
+  - Never commit dumps or connection strings to Git.
+
+LOCAL (Docker Postgres):
+  - Backup script: scripts/backup.sh, wrapper scripts/backup-daily.sh.
+  - Destination: C:\Users\satya\PixleryBackups
+    (WSL: /mnt/c/Users/satya/PixleryBackups)
+  - Scheduled task: "Pixlery Postgres Daily Backup" daily 02:00 local time.
+  - Log file: C:\Users\satya\PixleryBackups\backup.log
+  - IMPORTANT KNOWN ISSUE: The 2026-12-28 20:30 UTC scheduled run left a
+    0-byte file pixlery_20261228T203018Z.dump and an incomplete log entry.
+    Investigate/fix the scheduled backup and verify each dump is non-zero and
+    passes "pg_restore --list". Check backup.log and confirm the task runs
+    while WSL/Docker are available.
+  - These local backups cover ONLY the local Docker database, not Neon data
+    created by the live website.
+
+
+8. PERIODIC CHECKLIST (e.g. monthly or after long break)
+--------------------------------------------------------
+[ ] Open https://pixlery.vercel.app and test login + feed + create a pin.
+[ ] curl https://pixlery-api.onrender.com/api/health (expect 200 JSON).
+[ ] Check Vercel project Deployments: latest production is READY.
+[ ] Check Render service pixlery-api: Live, latest deploy succeeded.
+[ ] Check Render env vars still present (names above, never print values).
+[ ] Check Neon project: active, usage within free limits, row counts sane.
+[ ] Check Cloudinary usage/limits and test an image upload.
+[ ] Make and verify a Neon backup/dump (production data is not covered by the
+    local backup task).
+[ ] Check C:\Users\satya\PixleryBackups\backup.log and newest dump size; the
+    2026-12-28 0-byte failure should be fixed.
+[ ] Optionally check/remove old Supabase project if still active.
+
+If everything above passes, the deployment is healthy.
+
+
+9. IMPORTANT LINKS
+------------------
+Live site:                 https://pixlery.vercel.app
+API:                       https://pixlery-api.onrender.com
+API health:                https://pixlery-api.onrender.com/api/health
+API feed sample:           https://pixlery-api.onrender.com/api/pins?limit=1
+GitHub repo:               https://github.com/SatyanshuSatyam/Pinterest-Cloan
+Vercel project:            https://vercel.com/satyanshu2801-gmailcoms-projects/pixlery
+Render service:            https://dashboard.render.com/web/srv-dcqjh20ae00c7386c1ag
+Neon project:              https://console.neon.tech/app/projects/falling-recipe-88641009
+Cloudinary console:        https://console.cloudinary.com
+Detailed migration notes:  docs/progress.md
+Change history:            CHANGELOG.txt
