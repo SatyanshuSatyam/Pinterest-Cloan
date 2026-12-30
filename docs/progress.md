@@ -335,4 +335,7 @@ Status: **live** (2026-12-30).
   and `DEPLOYMENT_INFO.txt` (live URLs, configuration, backups, troubleshooting,
   and status checklist). Vercel `VITE_API_URL` is also stored in project
   Production/Preview env; Vercel is not Git-connected.
+- Added project-root `InterviewPrep.md`: project introduction, purpose, feature
+  list, tech-stack rationale, architecture, database design, API/security
+  summary, deployment notes, challenges, and interview Q&A (about the project).
 
